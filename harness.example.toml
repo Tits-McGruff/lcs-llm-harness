@@ -1,0 +1,26 @@
+# Copy to harness.local.toml. Relative paths resolve beside the file.
+# Set this to your local installation, or omit it and set LCS_GAME_DIR.
+game_dir = '../example-game'
+data_dir = 'var'
+
+# Override a built-in profile or add a new table. These settings are operator-only.
+[profiles."llama.cpp"]
+base_url = "http://127.0.0.1:8080/v1"
+model = "local-model"
+context = 32768
+timeout = 180
+retries = 3
+include_usage = true
+stream = true
+# key_env = "LLAMA_API_KEY"
+# extra_body = { top_k = 20, min_p = 0.0, repeat_penalty = 1.0 }
+
+[profiles."LM Studio"]
+base_url = "http://127.0.0.1:1234/v1"
+model = "local-model"
+context = 16384
+
+[profiles.Ollama]
+base_url = "http://127.0.0.1:11434/v1"
+model = "qwen3:8b"
+context = 8192

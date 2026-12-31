@@ -1,0 +1,267 @@
+"""Cancellable inference, ordered tool dispatch and recovery for one campaign."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import Callable
+from contextlib import suppress
+from typing import Any
+
+from openai import APIStatusError
+
+from .config import Profile
+from .context import LoopGuard, Window, clip, user
+from .inference import Inference
+from .memory import Memory
+from .procedures import Procedure, Step, compile_steps
+from .screen import GameExited
+from .session import Session
+from .store import Data, encode
+from .tools import Handoff, Observation, ProcedureRequest, validate
+
+
+def context_error(exc: Exception) -> bool:
+    return any(
+        word in str(exc).lower()
+        for word in (
+            "context length",
+            "context window",
+            "exceeds the available context",
+            "context_length",
+            "too many tokens",
+            "n_ctx",
+            "context size",
+        )
+    )
+
+
+def delta_state() -> Data:
+    return {"content": "", "reasoning": "", "call": ""}
+
+
+class Agent:
+    def __init__(self, session: Session, profile: Profile, *, factory: Callable[[Profile], Inference] = Inference):
+        self.session = session
+        self.store = session.store
+        self.config = self.store.config
+        self.profile = profile
+        self.factory = factory
+        self.window = Window(self.store)
+        self.guard = LoopGuard()
+        self.stop = asyncio.Event()
+        self.inflight: asyncio.Task[Data] | None = None
+        self.streaming = delta_state()
+        self.phase = "ready"
+
+    def interrupt(self) -> None:
+        self.stop.set()
+        if self.inflight:
+            self.inflight.cancel()
+
+    async def wait(self, seconds: float) -> None:
+        if seconds:
+            with suppress(TimeoutError):
+                await asyncio.wait_for(self.stop.wait(), seconds)
+        else:
+            await asyncio.sleep(0)
+
+    def stream(self, field: str, value: str) -> None:
+        self.streaming[field] += value
+
+    def partial(self, reason: str) -> None:
+        if any(self.streaming.values()):
+            self.store.record("partial", {**self.streaming, "reason": reason})
+        self.streaming = delta_state()
+
+    async def request(self, client: Inference) -> Data | None:
+        # Only inference is retried. Retrying the last key request could spend a second day in-game.
+        retries = 0
+        reduced = False
+        while not self.stop.is_set():
+            self.phase = "generating"
+            self.streaming = delta_state()
+            self.inflight = asyncio.create_task(client.generate(self.window.messages, self.config, self.stream))
+            try:
+                while not self.inflight.done():
+                    done, _ = await asyncio.wait({self.inflight}, timeout=0.4)
+                    if not done:
+                        # Record unsolicited changes even during a long model response.
+                        try:
+                            await self.session.refresh()
+                        except Exception:
+                            self.inflight.cancel()
+                            await asyncio.gather(self.inflight, return_exceptions=True)
+                            raise
+                return await self.inflight
+            except asyncio.CancelledError:
+                self.partial("interrupted")
+                if not self.stop.is_set():
+                    raise
+                return None
+            except GameExited:
+                self.partial("game exited")
+                raise
+            except Exception as exc:
+                error = f"{type(exc).__name__} {str(exc)[:800]}"
+                self.partial("inference error")
+                if context_error(exc) and not reduced:
+                    self.window.rebuild(self.config, self.session.screen, "server overflow", small=True)
+                    reduced = True
+                    continue
+                if (
+                    isinstance(exc, APIStatusError)
+                    and exc.status_code < 500
+                    and exc.status_code not in {408, 409, 425, 429}
+                ):
+                    raise
+                if retries >= self.profile.retries:
+                    raise
+                delay = min(60, 2**retries * 2)
+                retries += 1
+                self.store.record("retry", {"error": error, "attempt": retries, "seconds": delay})
+                self.phase = "retrying"
+                await self.wait(delay)
+            finally:
+                self.inflight = None
+        return None
+
+    async def dispatch(self, name: str, args: Any) -> Data:
+        spec = validate(name, args)
+        if isinstance(spec, Memory):
+            return spec.run(self.store)
+        if isinstance(spec, Handoff):
+            return {"handoff": spec.summary}
+        if isinstance(spec, Observation):
+            frame = self.session.screen
+            if spec.first != 1 or spec.last is not None:
+                frame = frame.rows(spec.first, spec.last or len(frame.lines))
+            return {"final": frame.describe(max_runs=2000)}
+        if isinstance(spec, Step):
+            return await self.session.batch(compile_steps(Procedure(steps=[spec])), self.stop.is_set)
+        assert isinstance(spec, ProcedureRequest)
+        outcome = spec.resolve(self.store)
+        if isinstance(outcome, Procedure):
+            return await self.session.batch(compile_steps(outcome, spec.args, spec.rows), self.stop.is_set, spec.name)
+        return outcome
+
+    async def act(self, response: Data) -> str:
+        calls = response["calls"]
+        contents = []
+        safe_calls = []
+        handoff = ""
+        interrupted = ""
+        actions = []
+        acted = False
+        start_grid = self.session.novelty
+        if response["finish"] not in {"stop", "tool_calls", "function_call"}:
+            interrupted = (
+                f"Generation finished with {response['finish']}. No partial commands run. Send a shorter action."
+            )
+        for call in calls:
+            name = call["name"]
+            raw = call["arguments"]
+            event = self.store.record("tool", call)
+            args: Any = {}
+            try:
+                args = json.loads(raw or "{}")
+                if not isinstance(args, dict):
+                    raise ValueError("Tool arguments must be a JSON object")
+                if self.stop.is_set() or interrupted or handoff:
+                    output = {"skipped": interrupted or "Interrupted or resetting"}
+                else:
+                    self.phase = "acting"
+                    output = await self.dispatch(name, args)
+                    if output.get("sent") or name in {"memory", "procedure", "compact"}:
+                        acted = True
+                    if name == "compact":
+                        handoff = output["handoff"]
+                    if "interrupted" in output:
+                        interrupted = output["interrupted"]
+            except (ValueError, TypeError, RecursionError) as exc:
+                interrupted = clip(str(exc), 800)
+                output = {"error": interrupted}
+                args = {}
+            except GameExited:
+                self.store.record("result", {"tool": event, "name": name, "args": raw, "output": {"exit": True}})
+                raise
+            safe_calls.append(
+                {
+                    "name": name or "invalid",
+                    "id": call["id"],
+                    "arguments": encode(args) if isinstance(args, dict) else "{}",
+                }
+            )
+            key_args = args.get("keys") if name == "play" and isinstance(args, dict) else None
+            actions.append(name + encode(key_args if key_args else args))
+            self.store.record("result", {"tool": event, "name": name, "args": raw, "output": output})
+            if "final" in output:
+                # Keep the final grid even if intermediate inspections exceed the reply budget.
+                detail = {k: v for k, v in output.items() if k != "final"}
+                receipt = clip(encode(detail), min(16000, self.config.context)) + "\n" + output["final"]
+            else:
+                receipt = clip(encode(output), min(11000, self.config.context))
+            contents.append(receipt)
+        self.window.reply(response["content"], safe_calls, contents)
+        if interrupted:
+            self.window.messages.append(user("Batch stopped. Reassess from the current state. " + interrupted))
+        if handoff:
+            self.window.rebuild(self.config, self.session.screen, "voluntary", handoff)
+        signal = self.guard.track(
+            "|".join(actions), self.session.screen, acted, new_grid=start_grid != self.session.novelty
+        )
+        if signal:
+            self.store.record(
+                "loop",
+                {
+                    "response": signal,
+                    "action": clip("|".join(actions), 500),
+                    "turns_without_new_grid": self.guard.stale,
+                },
+            )
+            if signal == "reset" and not handoff:
+                self.window.rebuild(self.config, self.session.screen, "repetition")
+            if signal == "pause":
+                return "Repetition persisted after recovery. Inspect history or send guidance."
+            self.window.messages.append(
+                user(
+                    f"Repetition detected. {self.guard.stale} turns without a new screen. Recheck your assumptions. "
+                    "Look for a different control, leave this menu or choose a new approach to the objective."
+                )
+            )
+        return ""
+
+    async def run(self) -> str:
+        client = self.factory(self.profile)
+        turns = 0
+        try:
+            while not self.stop.is_set():
+                if await self.session.refresh() and self.window.messages:
+                    self.window.messages.append(user("Display changed\n" + self.session.screen.describe()))
+                self.window.prepare(self.config, self.session.screen)
+                original = self.session.screen
+                response = await self.request(client)
+                if not response:
+                    break
+                self.store.record("assistant", response)
+                self.streaming = delta_state()
+                self.window.account(response["usage"])
+                if self.stop.is_set():
+                    break
+                await self.session.refresh()
+                if original != self.session.screen:
+                    self.store.record(
+                        "interruption", {"reason": "Display changed during generation. Discarded stale actions."}
+                    )
+                    self.window.messages.append(user("Display changed. Reconsider\n" + self.session.screen.describe()))
+                elif reason := await self.act(response):
+                    return reason
+                turns += 1
+                if self.config.turn_limit and turns >= self.config.turn_limit:
+                    return f"Reached {turns} turns in this run."
+                self.phase = "waiting"
+                await self.wait(self.config.delay)
+            return "Paused by operator."
+        finally:
+            self.phase = "idle"
+            await client.close()

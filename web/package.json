@@ -1,0 +1,19 @@
+{
+  "name": "lcs-dashboard",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "build": "esbuild app.tsx --bundle --minify --legal-comments=inline --target=es2022 --outfile=../src/lcs_harness/static/app.js",
+    "check": "tsc --noEmit",
+    "format": "prettier --write *.tsx *.ts ../src/lcs_harness/static/*.css",
+    "format:check": "prettier --check *.tsx *.ts ../src/lcs_harness/static/*.css"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "lucide-preact": "1.98.0",
+    "preact": "10.29.8",
+    "prettier": "3.10.3",
+    "typescript": "6.0.3"
+  }
+}

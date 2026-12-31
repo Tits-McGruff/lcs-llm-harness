@@ -1,0 +1,75 @@
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "lcs-llm-harness"
+version = "0.1.0"
+description = "Local experiments in autonomous terminal gameplay"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.txt"]
+requires-python = ">=3.15,<3.16"
+dependencies = [
+    "fastapi>=0.120,<1",
+    "uvicorn>=0.35,<1",
+    "openai>=2,<3",
+    "httpx>=0.28.1,<1",
+    "pydantic>=2.11,<3",
+    "pywin32>=311; sys_platform == 'win32'",
+    "psutil>=7,<8",
+    "filelock>=4.3,<5",
+]
+
+[project.scripts]
+lcs-harness = "lcs_harness.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.1.1,<10",
+    "pytest-asyncio>=1,<2",
+    "pytest-cov>=7,<8",
+    "hypothesis>=6,<7",
+    "ruff>=0.17.1,<0.18",
+    "ty>=0.0.1,<1",
+    "pip-audit>=2.9,<3",
+    "playwright>=1.64,<2",
+    "types-pywin32>=311",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/lcs_harness"]
+artifacts = ["src/lcs_harness/static/app.js"]
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "/src", "/tests", "/scripts", "/docs", "/web/*.ts", "/web/*.tsx", "/web/*.json",
+    "/*.cmd", "/harness.example.toml", "/.python-version", "/uv.lock", "/README.md",
+    "/LICENSE", "/THIRD_PARTY_NOTICES.txt", "/pyproject.toml",
+]
+artifacts = ["src/lcs_harness/static/app.js"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src", "."]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = "-ra --import-mode=importlib"
+
+[tool.ruff]
+target-version = "py315"
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
+ignore = ["E501"]
+
+[tool.coverage.run]
+source = ["lcs_harness"]
+branch = true
+
+[tool.ty.environment]
+python-version = "3.15"
+
+[tool.ty.src]
+include = ["src", "tests", "scripts"]
