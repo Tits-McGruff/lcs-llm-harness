@@ -7,7 +7,7 @@ import time
 from collections import deque
 from collections.abc import Callable
 
-from . import lcs
+from . import checkpoints, lcs, progress
 from .procedures import Instruction, execute
 from .screen import GameExited, Screen, Terminal
 from .store import Data, Store
@@ -29,6 +29,7 @@ class Session:
         self.recent_grids: deque[int] = deque(maxlen=256)
         self.novelty = 0
         self.current_batch: int | None = None
+        self.key_cap: int | None = None
         self.last_check = 0.0
         self.startup_restarts = 0
 
@@ -49,13 +50,20 @@ class Session:
         self.frame_id = self.store.record(
             "screen", {"screen": frame.as_dict(), "origin": origin, "key": key, "batch": self.current_batch}
         )
+        progress.project(self.store, frame, self.frame_id, origin)
         self.check_saves()
 
     def check_saves(self) -> None:
-        files = {p.name: (p.stat().st_size, p.stat().st_mtime_ns) for p in lcs.saves(self.directory)}
-        if self.saves != files:
-            self.saves = files
-            self.store.record("checkpoint", {"files": files})
+        try:
+            files = {p.name: (p.stat().st_size, p.stat().st_mtime_ns) for p in lcs.saves(self.directory)}
+            if self.saves == files:
+                return
+            versions = checkpoints.archive(self.store, self.directory, files)
+        except BlockingIOError, PermissionError, FileNotFoundError:
+            # The game can briefly lock a file while autosaving. Retry on the next sample.
+            return
+        self.store.record("checkpoint", {"files": files, "archived": versions, "screen": self.frame_id})
+        self.saves = files
 
     async def connect(self) -> None:
         if self.terminal and self.terminal.alive():
@@ -71,8 +79,9 @@ class Session:
             if native.reattached or len(self.saves) != 1:
                 return
             # Only choose a save when the game confirms its name and position.
-            loader = await self.press("Space", "restore")
+            checkpoint = self.store.latest("checkpoint")
             only_name = next(iter(self.saves))[:-4]
+            loader = await self.press("Space", "restore")
             if (
                 loader.lines[0].startswith(lcs.LOAD)
                 and loader.lines[2].casefold() == f"A - {only_name}".casefold()
@@ -80,9 +89,15 @@ class Session:
             ):
                 loaded = await self.press("a", "restore")
                 if not loaded.lines[0].startswith(lcs.LOAD) and not lcs.at_title(loaded):
-                    checkpoint = self.store.latest("checkpoint")
+                    rolled = checkpoints.restore_operational(self.store, checkpoint)
                     self.store.record(
-                        "restore", {"name": only_name, "checkpoint": checkpoint["id"] if checkpoint else None}
+                        "restore",
+                        {
+                            "name": only_name,
+                            "checkpoint": checkpoint["id"] if checkpoint else None,
+                            "rolled_back": rolled,
+                        },
+                        state={"armed": {}},
                     )
         except BaseException:
             await self.detach()
@@ -113,6 +128,8 @@ class Session:
         async with self.lock:
             if not self.terminal:
                 raise GameExited
+            if origin == "agent" and self.key_cap and self.store.stats["keys"] >= self.key_cap:
+                raise ValueError("Campaign input budget reached")
             lcs.check_key(self.screen, key)
             self.store.record("input", {"key": key, "origin": origin, "batch": self.current_batch})
             try:

@@ -40,6 +40,9 @@ const labels: Record<string, string> = {
   manual_boundary: "Manual control",
   manifest: "Run configuration",
   progress: "Game progress",
+  script: "Python script",
+  record: "Program record",
+  hook: "Program trigger",
   window: "Context initialized",
   status: "Campaign",
   process: "Game process",
@@ -443,14 +446,14 @@ function Library({
     (LibraryDetail & { revision: number }) | null
   >(null);
   const items = data.items.filter(
-    (i) => (i.kind === "procedure") === procedures,
+    (i) => ["script", "procedure"].includes(i.kind) === procedures,
   );
   items.sort(
     (a, b) =>
       Number(b.name === "scratchpad") - Number(a.name === "scratchpad") ||
       Number(a.kind === "document") - Number(b.kind === "document"),
   );
-  const current = items.find((i) => i.name === name) || items[0];
+  const current = items.find((i) => i.kind + "/" + i.name === name) || items[0];
   const revision = current?.revision;
   const loaded = detail?.revision === revision ? detail : null;
   const lastRun =
@@ -494,7 +497,7 @@ function Library({
       <div class="empty">
         {procedures ? <Code2 /> : <Notebook />}
         {procedures
-          ? "No saved procedures at this point."
+          ? "No saved procedures or Python scripts at this point."
           : "No notes or documents at this point."}
       </div>
     );
@@ -502,7 +505,7 @@ function Library({
     <div class="library scroll">
       <div class="sectionheader">
         <span class="kicker">
-          {procedures ? "Reusable procedures" : "Agent memory"}
+          {procedures ? "Procedures and scripts" : "Agent memory"}
         </span>
         <span class="grow" />
         {items.length} {items.length === 1 ? "entry" : "entries"}
@@ -518,11 +521,18 @@ function Library({
           return (
             <button
               class={i === current ? "chosen" : ""}
-              key={i.name}
-              onClick={() => setName(i.name)}
+              key={i.kind + "/" + i.name}
+              onClick={() => setName(i.kind + "/" + i.name)}
             >
               <Icon />
-              <span class="cut">{i.name}</span>
+              <span class="cut">
+                {i.kind === "script"
+                  ? "Py · "
+                  : i.kind === "record"
+                    ? "Data · "
+                    : ""}
+                {i.name}
+              </span>
             </button>
           );
         })}
@@ -560,8 +570,15 @@ function Library({
           {selected && <Reports output={selected} key={data.seq} />}
         </div>
       )}
+      {loaded?.source && !loaded.runs && (
+        <div class="muted small">{loaded.source}</div>
+      )}
       <pre class={"noteText " + (!procedures ? "prose" : "")}>
-        {loaded ? pretty(loaded.value) : "Loading…"}
+        {loaded
+          ? current.kind === "script"
+            ? (loaded.value as { code: string }).code
+            : pretty(loaded.value)
+          : "Loading…"}
       </pre>
     </div>
   );

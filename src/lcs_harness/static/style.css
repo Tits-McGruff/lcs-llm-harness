@@ -1665,3 +1665,17 @@ dialog::backdrop {
     padding: 11px 0 14px;
   }
 }
+
+.progress-row {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+.progress-row button {
+  background: var(--panel);
+  color: inherit;
+  font-size: 12px;
+  min-height: 32px;
+  padding: 6px 10px;
+}

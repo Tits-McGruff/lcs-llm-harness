@@ -11,10 +11,11 @@ from uuid import uuid4
 
 from filelock import FileLock, Timeout
 
-from . import lcs
+from . import checkpoints, lcs
 from .agent import Agent, delta_state
-from .config import Experiment, NewCampaign, Settings
+from .config import Experiment, NewCampaign, Profile, Settings
 from .memory import add_document
+from .provenance import manifest
 from .screen import GameExited, expand_keys
 from .session import Session
 from .store import Data, Store, catalog, empty_stats
@@ -33,11 +34,18 @@ class Campaign:
         self.game = Session(self.store)
         self.controls = asyncio.Lock()
         self.agent: Agent | None = None
+        self.override: Profile | None = None
         self.task: asyncio.Task | None = None
         self.started: float | None = None
         self.status = self.store.get("status", "ready")
         self.reason = self.store.get("reason", "")
         if self.status in {"running", "starting", "manual"}:
+            last = self.store.latest("status")
+            runtime = self.store.latest("runtime")
+            if self.status == "running" and last and (not runtime or runtime["id"] < last["id"]):
+                self.store.record(
+                    "runtime", {"seconds": max(0, self.store.get("updated") - last["at"]), "estimated": True}
+                )
             self.transition("paused", "Dashboard restarted. Resume or take control to reconnect.")
 
     def transition(self, status: str, reason: str = "") -> None:
@@ -83,7 +91,7 @@ class Campaign:
                 self.transition("manual")
             else:
                 self.game.check_resume()
-                self.agent = Agent(self.game, self.settings.profile(self.store.config.profile))
+                self.agent = Agent(self.game, self.override or self.settings.profile(self.store.config.profile))
                 self.started = time.monotonic()
                 self.transition("running")
                 self.task = asyncio.create_task(self._drive(self.agent))
@@ -172,6 +180,8 @@ class Campaign:
             "reason": self.reason,
             "seq": self.store.last_id,
             "stats": stats,
+            "progress": self.store.get("progress", {}),
+            "armed": self.store.get("armed", {}),
             "phase": current.phase if current else self.status,
             "stream": current.streaming if current else delta_state(),
             "context_used": current.window.size() if current and current.window.messages else 0,
@@ -228,7 +238,13 @@ class Registry:
         profile = self.settings.profile(spec.config.profile)
         source = self.settings.installation
         save = None
-        if spec.checkpoint_from:
+        save_name = ""
+        if spec.checkpoint_at and not spec.checkpoint_from:
+            raise ValueError("An archived save requires checkpoint_from")
+        if spec.checkpoint_at and spec.checkpoint_from:
+            original = self.get(spec.checkpoint_from)
+            save, save_name = checkpoints.selected(original.store, spec.checkpoint_at)
+        elif spec.checkpoint_from:
             original = self.get(spec.checkpoint_from)
             if original.status != "stopped" or original.game.terminal or original.controls.locked():
                 raise ValueError("Stop the source campaign at base before copying its checkpoint.")
@@ -236,6 +252,7 @@ class Registry:
             if len(candidates) != 1 or not candidates[0].is_file() or candidates[0].is_symlink():
                 raise ValueError("Choose a stopped campaign with exactly one native save.")
             save = candidates[0]
+            save_name = save.name
         inherit = []
         if spec.inherit_notes or spec.inherit_procedures or spec.inherit_knowledge:
             if not spec.inherit_from:
@@ -254,7 +271,7 @@ class Registry:
             digest = lcs.stage(source, staging / "game")
             save_hash = None
             if save:
-                copied = staging / "game" / save.name
+                copied = staging / "game" / save_name
                 shutil.copyfile(save, copied)
                 with copied.open("rb") as stream:
                     save_hash = hashlib.file_digest(stream, "sha256").hexdigest()
@@ -267,6 +284,7 @@ class Registry:
         data = spec.config.model_dump()
         mode = {
             "checkpoint_from": spec.checkpoint_from,
+            "checkpoint_at": spec.checkpoint_at,
             "checkpoint_sha256": save_hash,
             "manual": spec.manual,
             "documents": bool(spec.documents),
@@ -282,12 +300,13 @@ class Registry:
             {"config": data, "sha256": digest, "endpoint": profile.base_url, "version": lcs.VERSION, **mode},
             state={"config": data, "mode": mode, "status": "ready"},
         )
+        campaign.store.record("manifest", manifest(spec.config, profile))
         campaign.game.check_saves()
         for entry in inherit:
             if (
                 entry["kind"] == "note"
                 and (spec.inherit_notes or (spec.inherit_knowledge and entry["name"].startswith("knowledge/")))
-            ) or (entry["kind"] == "procedure" and spec.inherit_procedures):
+            ) or (entry["kind"] in {"procedure", "script"} and spec.inherit_procedures):
                 campaign.store.put(
                     entry["kind"],
                     entry["name"],

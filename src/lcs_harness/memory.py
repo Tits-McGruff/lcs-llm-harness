@@ -12,7 +12,7 @@ SCRATCH = "scratchpad"
 
 
 def valid_name(name: str) -> str:
-    if not 1 <= len(name) <= 96 or not name.isprintable() or name != name.strip():
+    if not isinstance(name, str) or not 1 <= len(name) <= 96 or not name.isprintable() or name != name.strip():
         raise ValueError("Use a printable name of 1 to 96 characters without outer whitespace")
     return name
 
@@ -58,6 +58,8 @@ class Memory(Strict):
                     text = "\n".join(body["screen"]["lines"])
                 elif event["kind"] == "assistant":
                     text = body["content"] + " " + encode(body["calls"])
+                elif event["kind"] in {"request", "manifest"}:
+                    continue
                 elif event["kind"] == "partial":
                     text = body.get("content", "") + " " + body.get("call", "")
                 else:

@@ -343,7 +343,7 @@ export function Editor({ host, current, close, save }: EditorProps) {
                         checked={procedures}
                         onChange={(e) => setProcedures(e.currentTarget.checked)}
                       />
-                      Procedures
+                      Procedures and Python scripts
                     </label>
                   </div>
                 )}

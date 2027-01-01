@@ -49,13 +49,14 @@ def user(text: str) -> Data:
 def memory_index(store: Store) -> str:
     # Keep a few callable procedures discoverable even with a long manual and a large notebook.
     files = sorted(store.items(values=False), key=lambda i: -i["revision"])
-    procedures = [i for i in files if i["kind"] == "procedure"][:5]
+    procedures = [i for i in files if i["kind"] in {"procedure", "script"}][:6]
     lines = []
     for item in procedures:
         name = item["name"]
-        description = store.item("procedure", name).get("description", "")
-        lines.append(f"procedure {name} {description[:120]}".rstrip() + origin(store, "procedure", name))
-    notes = [i for i in files if i["kind"] != "procedure"]
+        kind = item["kind"]
+        description = store.item(kind, name).get("description", "")
+        lines.append(f"{kind} {name} {description[:120]}".rstrip() + origin(store, kind, name))
+    notes = [i for i in files if i["kind"] not in {"procedure", "script"}]
     notes.sort(key=lambda i: i["kind"] == "document")
     lines.extend(f"{i['kind']} {i['name']}" + origin(store, i["kind"], i["name"]) for i in notes[: 32 - len(lines)])
     if len(lines) < len(files):

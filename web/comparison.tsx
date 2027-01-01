@@ -47,6 +47,9 @@ export function Comparison({ campaigns, close, select }: Props) {
     s.generation_seconds ? s.completion / s.generation_seconds : 0;
   const rank = (c: Entry) => {
     const s = c.stats;
+    if (order === "agenda")
+      return -(c.progress?.agenda?.law_steps_remaining ?? Infinity);
+    if (order === "active") return c.progress?.review?.active ?? -Infinity;
     if (order === "speed") return rate(s);
     if (order === "procedures") return s.procedure_finishes;
     if (order === "batch") return s.batches ? s.keys / s.batches : 0;
@@ -105,6 +108,8 @@ export function Comparison({ campaigns, close, select }: Props) {
             onChange={(event) => sort(event.currentTarget.value)}
           >
             <option value="recent">Last updated</option>
+            <option value="agenda">Closest laws to Elite</option>
+            <option value="active">Most active members observed</option>
             <option value="speed">Fastest generation</option>
             <option value="procedures">Most procedures finished</option>
             <option value="batch">Most keys per batch</option>
@@ -117,6 +122,10 @@ export function Comparison({ campaigns, close, select }: Props) {
         {shown.map((c) => {
           const s = c.stats;
           const metrics = [
+            ["Last base", c.progress?.base?.date ?? "—"],
+            ["Funds", c.progress?.base?.money?.toLocaleString() ?? "—"],
+            ["Last active count", c.progress?.review?.active ?? "—"],
+            ["Elite laws", c.progress?.agenda?.elite_laws ?? "—"],
             ["Turns", s.turns.toLocaleString()],
             ["Runtime", elapsed(s.runtime)],
             ["Resets", s.resets],

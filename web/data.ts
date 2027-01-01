@@ -21,6 +21,29 @@ export interface Entry {
   id: string;
   config: Experiment;
   can_copy_save?: boolean;
+  progress?: {
+    base?: {
+      screen: number;
+      date: string;
+      money: number;
+      squad_visible: number;
+    };
+    review?: {
+      screen: number;
+      active: number;
+      deaths?: number;
+      last_base_date?: string;
+    };
+    agenda?: {
+      screen: number;
+      elite_laws?: number;
+      law_steps_remaining?: number;
+      house_elite?: number;
+      senate_elite?: number;
+      court_elite?: number;
+    };
+    ending?: { screen: number; outcome: string };
+  };
   mode?: {
     checkpoint_from?: string | null;
     checkpoint_sha256?: string | null;
@@ -146,7 +169,6 @@ export function merge(old: Snapshot, packet: Packet): Snapshot {
   const events = (packet.events || []).filter(
     (e) =>
       ![
-        "input",
         "screen",
         "batch",
         "window",
@@ -160,15 +182,19 @@ export function merge(old: Snapshot, packet: Packet): Snapshot {
       ].includes(e.kind),
   );
   const ids = new Set(events.map((e) => e.id));
+  let keys = 0,
+    activity = 0;
+  const recent = [
+    ...events,
+    ...old.events.filter((e) => !ids.has(e.id)),
+  ].filter((e) => (e.kind === "input" ? ++keys <= 7 : ++activity <= 100));
   return {
     seq: packet.state.seq,
     items: packet.items || old.items,
     screen: packet.screen === undefined ? old.screen : packet.screen,
     assistant:
       packet.assistant === undefined ? old.assistant : packet.assistant,
-    events: events.length
-      ? [...events, ...old.events.filter((e) => !ids.has(e.id))].slice(0, 100)
-      : old.events,
+    events: recent,
   };
 }
 export const stamp = (at: number) =>

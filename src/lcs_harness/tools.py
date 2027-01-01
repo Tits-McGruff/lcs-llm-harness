@@ -7,6 +7,7 @@ from pydantic import Field
 from .config import Strict
 from .memory import Memory, valid_name
 from .procedures import Params, Procedure, Step
+from .program import Script
 from .store import Data, Store
 
 
@@ -118,6 +119,27 @@ TOOLS = [
         ["action"],
     ),
     tool(
+        "script",
+        "Sandboxed Python programs. help gives API. test accepts code or name and optional screen ID at (replay only). "
+        "save stores code. run executes saved name with args dict. Last expression returns report. "
+        "screen() returns text. play(keys,guard) returns text. get(key,default) and put(key,value) use separate JSON records. "
+        "run(name,args) calls another program. arm fires on new screens containing when, up to times.",
+        {
+            "action": {
+                "type": "string",
+                "enum": ["help", "list", "read", "save", "delete", "test", "run", "arm", "disarm"],
+            },
+            "name": STRING,
+            "code": STRING,
+            "args": {"type": "object"},
+            "description": STRING,
+            "at": INTEGER,
+            "when": STRING,
+            "times": INTEGER,
+        },
+        ["action"],
+    ),
+    tool(
         "compact",
         "Start a fresh context now. Give a concise handoff with verified progress, assumptions, unresolved "
         "risks and next moves. External notes and procedures persist.",
@@ -191,7 +213,9 @@ class Handoff(Strict):
     summary: str = Field(min_length=1, max_length=4000)
 
 
-def validate(name: str, args: Any) -> PlayRequest | Memory | ProcedureRequest | Observation | Handoff:
+def validate(name: str, args: Any) -> PlayRequest | Memory | ProcedureRequest | Observation | Handoff | Script:
+    if name == "script":
+        return Script.model_validate(args)
     if name == "play":
         return PlayRequest.model_validate(args)
     if name == "memory":

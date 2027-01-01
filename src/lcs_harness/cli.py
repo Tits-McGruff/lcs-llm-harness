@@ -163,7 +163,15 @@ def run_spec(settings: Settings, args: argparse.Namespace) -> NewCampaign | None
         key: value for key, value in vars(args).items() if key in Experiment.model_fields and value is not None
     }
     if args.resume:
-        if overrides or args.checkpoint_from or args.manual or args.documents or args.inherit or args.inherit_from:
+        if (
+            overrides
+            or args.checkpoint_from
+            or args.checkpoint_at
+            or args.manual
+            or args.documents
+            or args.inherit
+            or args.inherit_from
+        ):
             raise ValueError("Use --resume with --turns or --save-at-base only. Set other options on a new campaign.")
         return None
     if bool(args.inherit_from) != bool(args.inherit):
@@ -183,6 +191,7 @@ def run_spec(settings: Settings, args: argparse.Namespace) -> NewCampaign | None
         manual=args.manual,
         documents=args.documents.read_text(encoding="utf-8-sig") if args.documents else "",
         checkpoint_from=args.checkpoint_from,
+        checkpoint_at=args.checkpoint_at,
         inherit_from=args.inherit_from,
         inherit_knowledge=args.inherit in {"knowledge", "learned"},
         inherit_notes=args.inherit in {"notes", "both"},
@@ -233,6 +242,7 @@ def parser() -> argparse.ArgumentParser:
     commands.add_parser("list", help="Show local campaign IDs and settings")
     run = commands.add_parser("run", help="Run a campaign in this console without the dashboard")
     run.add_argument("--resume", metavar="ID")
+    run.add_argument("--checkpoint-at", type=int, help="Use an archived checkpoint event in the source campaign")
     run.add_argument("--checkpoint-from", metavar="ID", help="Start an independent run on a stopped campaign's save")
     run.add_argument("--inherit-from", metavar="ID", help="Copy part of another campaign's library")
     run.add_argument("--inherit", choices=("notes", "procedures", "both", "knowledge", "learned"))

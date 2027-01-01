@@ -293,6 +293,34 @@ function Room({
             )}
           </div>
           <Metrics session={session} />
+          {!replay && session.progress?.base && (
+            <div
+              class="progress-row"
+              aria-label="Last verified game observations"
+            >
+              <button onClick={() => seek(session.progress!.base!.screen)}>
+                Base · {session.progress.base.date} · $
+                {session.progress.base.money.toLocaleString()}
+              </button>
+              {session.progress.review && (
+                <button onClick={() => seek(session.progress!.review!.screen)}>
+                  Active · {session.progress.review.active}{" "}
+                  {session.progress.review.last_base_date &&
+                    "on " + session.progress.review.last_base_date}
+                </button>
+              )}
+              {session.progress.agenda && (
+                <button onClick={() => seek(session.progress!.agenda!.screen)}>
+                  Elite laws · {session.progress.agenda.elite_laws ?? "?"}/22
+                </button>
+              )}
+              {session.progress.ending && (
+                <button onClick={() => seek(session.progress!.ending!.screen)}>
+                  {session.progress.ending.outcome}
+                </button>
+              )}
+            </div>
+          )}
         </section>
         <Inspector
           path={path}

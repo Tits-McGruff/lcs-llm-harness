@@ -172,6 +172,9 @@ class Store:
         at = time.time()
         body = encode(data)
         words = "\n".join(data["screen"]["lines"]) if kind == "screen" else search_text(data)
+        if kind == "request":
+            # Replay retains exact message deltas. Avoid duplicating every prior thought in FTS.
+            words = data["sha256"]
         stats = self.stats.copy()
         accumulate(stats, kind, data)
         update = {"updated": at, **(state or {})}
@@ -182,7 +185,7 @@ class Store:
             seq = cursor.lastrowid
             assert seq is not None
             self.db.execute("INSERT INTO search(rowid,words) VALUES(?,?)", (seq, words))
-            if kind in ("note", "procedure", "document"):
+            if kind in ("note", "procedure", "document", "script", "record"):
                 self.db.execute(
                     "INSERT INTO revisions VALUES(?,?,?,?)", (kind, data["name"], seq, data["value"] is None)
                 )
@@ -326,7 +329,7 @@ class Store:
         ]
 
     def put(self, kind: str, name: str, value: Any, source: str = "agent") -> int:
-        if kind not in {"note", "procedure", "document"}:
+        if kind not in {"note", "procedure", "document", "script", "record"}:
             raise ValueError("Unknown library type")
         return self.record(kind, {"name": name, "value": value, "source": source})
 

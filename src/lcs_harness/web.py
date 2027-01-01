@@ -34,6 +34,8 @@ class Amendment(Strict):
 
 def snapshot(store: Store, at: int) -> Data:
     events = store.events(before=at + 1, activity=True, limit=100)
+    events.extend(store.events(kind="input", before=at + 1, limit=7))
+    events.sort(key=lambda e: e["id"], reverse=True)
     if at and (not events or events[0]["id"] != at):
         events.insert(0, store.event(at))
     return {
@@ -71,7 +73,7 @@ async def updates(c: Campaign) -> AsyncGenerator[str]:
             if events:
                 packet["events"] = events[::-1]
                 seq = events[-1]["id"]
-                if any(e["kind"] in ("document", "note", "procedure") for e in events):
+                if any(e["kind"] in ("document", "note", "procedure", "script", "record") for e in events):
                     packet["items"] = c.store.items(seq, values=False)
                 for event in events:
                     if event["kind"] in ("screen", "assistant"):
@@ -224,7 +226,7 @@ def create_app(settings: Settings, token: str) -> FastAPI:
     @app.get("/api/campaigns/{ident}/item")
     async def item(
         ident: str,
-        kind: Literal["note", "document", "procedure"],
+        kind: Literal["note", "document", "procedure", "script", "record"],
         name: str,
         at: Annotated[int | None, Query(ge=0, le=2**63 - 1)] = None,
     ):
@@ -233,7 +235,7 @@ def create_app(settings: Settings, token: str) -> FastAPI:
         revision = store.revision(kind, name, end)
         if not revision or revision["body"]["value"] is None:
             return {"value": None}
-        data = {"value": revision["body"]["value"]}
+        data = {"value": revision["body"]["value"], "source": revision["body"]["source"]}
         if kind == "procedure":
             data["source"] = revision["body"]["source"]
             data["runs"] = store.recent_runs(name, revision["id"], end)

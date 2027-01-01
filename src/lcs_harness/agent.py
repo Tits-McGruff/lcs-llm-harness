@@ -19,6 +19,8 @@ from .delivery import receipt, watermark
 from .inference import Inference
 from .memory import Memory
 from .procedures import Procedure, compile_steps
+from .program import Script, trigger
+from .provenance import manifest
 from .rehearsal import rehearse
 from .screen import GameExited
 from .session import Session
@@ -57,7 +59,11 @@ class Agent:
         self.stop = asyncio.Event()
         self.inflight: asyncio.Task[Data] | None = None
         self.streaming = delta_state()
+        self.boundary: Callable[[], str] = lambda: ""
+        self.output_cap: int | None = None
+        self.key_cap: int | None = None
         self.phase = "ready"
+        self.previous_request: list[Data] = []
 
     def interrupt(self) -> None:
         self.stop.set()
@@ -86,10 +92,24 @@ class Agent:
         while not self.stop.is_set():
             self.phase = "generating"
             self.streaming = delta_state()
+            shared = 0
+            for old, new in zip(self.previous_request, self.window.messages, strict=False):
+                if old != new:
+                    break
+                shared += 1
+            config = self.config
+            if self.output_cap:
+                limit = min(config.max_tokens, self.output_cap - self.store.stats["completion"])
+                if limit < 64:
+                    return None
+                config = config.model_copy(update={"max_tokens": limit})
             request = self.store.record(
                 "request",
                 {
                     "delivery": self.window.delivery.state(),
+                    "shared_messages": shared,
+                    "max_tokens": config.max_tokens,
+                    "append": self.window.messages[shared:],
                     "sha256": hashlib.sha256(encode(self.window.messages).encode()).hexdigest(),
                     "estimated": self.window.size(),
                     "messages": len(self.window.messages),
@@ -97,8 +117,9 @@ class Agent:
                 },
                 state={"delivery": watermark(self.store)} if self.store.get("delivery") is None else None,
             )
+            self.previous_request = list(self.window.messages)
             started = time.monotonic()
-            self.inflight = asyncio.create_task(client.generate(self.window.messages, self.config, self.stream))
+            self.inflight = asyncio.create_task(client.generate(self.window.messages, config, self.stream))
             try:
                 while not self.inflight.done():
                     done, _ = await asyncio.wait({self.inflight}, timeout=0.4)
@@ -167,6 +188,8 @@ class Agent:
 
     async def dispatch(self, name: str, args: Any) -> Data:
         spec = validate(name, args)
+        if isinstance(spec, Script):
+            return await spec.invoke(self.session, self.stop.is_set)
         if isinstance(spec, Memory):
             return spec.run(self.store)
         if isinstance(spec, Handoff):
@@ -225,7 +248,7 @@ class Agent:
                 else:
                     self.phase = "acting"
                     output = await self.dispatch(name, args)
-                    if output.get("sent") or name in {"memory", "procedure", "compact"}:
+                    if output.get("sent") or name in {"memory", "procedure", "compact", "script"}:
                         acted = True
                     if name == "compact":
                         handoff = output["handoff"]
@@ -288,13 +311,49 @@ class Agent:
             )
         return ""
 
+    async def fire(self) -> None:
+        spec = trigger(self.store, self.session.screen)
+        if not spec or self.stop.is_set():
+            return
+        self.phase = "acting"
+        raw = spec.model_dump_json(exclude_defaults=True)
+        tool = self.store.record("tool", {"name": "script", "arguments": raw, "trigger": True})
+        try:
+            output = await spec.invoke(self.session, self.stop.is_set)
+        except GameExited:
+            self.store.record(
+                "result", {"tool": tool, "trigger": True, "name": "script", "args": raw, "output": {"exit": True}}
+            )
+            raise
+        if output.get("interrupted"):
+            await Script(action="disarm", name=spec.name).invoke(self.session, self.stop.is_set)
+        event = self.store.record(
+            "result", {"tool": tool, "trigger": True, "name": "script", "args": raw, "output": output}
+        )
+        self.window.messages.append(user("Triggered program " + spec.name + "\n" + receipt(self.store.event(event))))
+
     async def run(self) -> str:
+        details = manifest(self.config, self.profile)
+        prior = self.store.latest("manifest")
+        if not prior or prior["body"] != details:
+            self.store.record("manifest", details)
+        self.session.key_cap = self.key_cap
         client = self.factory(self.profile)
         turns = 0
         try:
             while not self.stop.is_set():
+                if reason := self.boundary():
+                    return reason
                 if await self.session.refresh() and self.window.messages:
                     self.window.messages.append(user("Display changed\n" + self.session.screen.describe()))
+                if turns and not self.window.restart and not self.window.delivery.pages:
+                    last = self.store.latest("result")
+                    if last and not any(
+                        key in last["body"]["output"] for key in ("interrupted", "error", "skipped", "handoff")
+                    ):
+                        await self.fire()
+                if reason := self.boundary():
+                    return reason
                 self.window.prepare(self.config, self.session.screen)
                 original = self.session.screen
                 response = await self.request(client)
@@ -326,4 +385,5 @@ class Agent:
             return "Paused by operator."
         finally:
             self.phase = "idle"
+            self.session.key_cap = None
             await client.close()

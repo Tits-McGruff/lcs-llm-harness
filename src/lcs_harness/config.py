@@ -146,6 +146,7 @@ class Experiment(Strict):
 class NewCampaign(Strict):
     config: Experiment
     checkpoint_from: str | None = None
+    checkpoint_at: int | None = Field(None, ge=1, le=2**63 - 1)
     manual: bool = False
     documents: str = Field(default="", max_length=500_000)
     inherit_from: str | None = None
