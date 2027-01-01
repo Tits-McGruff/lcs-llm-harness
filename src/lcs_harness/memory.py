@@ -44,7 +44,10 @@ class Memory(Strict):
             return {"at": self.at, "length": len(text), "text": text[self.offset : self.offset + 6000]}
         if self.action == "list":
             matches = [
-                item for item in store.items(values=False) if item["name"].casefold().startswith(self.query.casefold())
+                item
+                for item in store.items(values=False)
+                if item["kind"] in {"note", "document", "file"}
+                and item["name"].casefold().startswith(self.query.casefold())
             ]
             return {"count": len(matches), "items": matches[self.offset : self.offset + 40]}
         if self.action in ("history", "search") and not self.query.strip():
@@ -58,7 +61,18 @@ class Memory(Strict):
                     text = "\n".join(body["screen"]["lines"])
                 elif event["kind"] == "assistant":
                     text = body["content"] + " " + encode(body["calls"])
-                elif event["kind"] in {"request", "manifest"}:
+                elif event["kind"] not in {
+                    "message",
+                    "tool",
+                    "result",
+                    "note",
+                    "document",
+                    "file",
+                    "partial",
+                    "execution",
+                    "input",
+                    "compaction",
+                }:
                     continue
                 elif event["kind"] == "partial":
                     text = body.get("content", "") + " " + body.get("call", "")
@@ -72,6 +86,8 @@ class Memory(Strict):
         if self.action == "search":
             matches = []
             for item in store.items():
+                if item["kind"] not in {"note", "document"}:
+                    continue
                 text = item["value"] if isinstance(item["value"], str) else encode(item["value"])
                 found = re.search(re.escape(self.query), text, re.IGNORECASE)
                 if found or self.query.casefold() in item["name"].casefold():

@@ -12,6 +12,7 @@ from launch import ROOT, TOOLS, WEB, javascript, run, setup
 def verify_distribution() -> None:
     wheel = max((ROOT / "dist").glob("lcs_llm_harness-*.whl"), key=lambda p: p.stat().st_mtime_ns)
     assets = {"lcs_harness/static/" + n for n in ("app.js", "index.html", "mark.svg", "style.css")}
+    assets.update("lcs_harness/guest/" + n for n in ("Dockerfile", "bridge.py", "lcs/__init__.py"))
     with ZipFile(wheel) as archive:
         names = set(archive.namelist())
         if missing := assets - names:
@@ -30,6 +31,9 @@ def main() -> None:
     parser.add_argument("--game", metavar="DIRECTORY", type=Path)
     parser.add_argument("--test-save", type=Path, help="Copy a known LCS save for an independent restore check")
     parser.add_argument("--browser", action="store_true")
+    parser.add_argument(
+        "--docker", action="store_true", help="Build the workspace image and run offline Docker integration tests"
+    )
     parser.add_argument("--audit", action="store_true")
     parser.add_argument("--ci", action="store_true", help="Reinstall JS dependencies from scratch")
     args = parser.parse_args()
@@ -54,6 +58,9 @@ def main() -> None:
     check("ruff", "check", ".")
     check("ruff", "format", "--check", ".")
     check("ty", "check")
+    if args.docker:
+        run(env / ("python.exe" if sys.platform == "win32" else "python"), "-m", "lcs_harness", "workspace")
+        os.environ["LCS_TEST_DOCKER"] = "1"
     check("pytest", "--cov=lcs_harness", "--cov-branch", "--cov-report=term-missing:skip-covered")
     run(uv, "build", "--wheel")
     verify_distribution()

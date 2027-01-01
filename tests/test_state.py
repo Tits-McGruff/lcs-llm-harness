@@ -12,7 +12,6 @@ from lcs_harness.context import LoopGuard, Window, memory_index, user
 from lcs_harness.memory import Memory, add_document
 from lcs_harness.screen import Screen
 from lcs_harness.store import Store, catalog
-from lcs_harness.tools import ProcedureRequest
 
 
 def test_revisions_persist_and_history_finds_deleted(store: Store):
@@ -55,50 +54,6 @@ def test_document_read_paging_and_protection(store: Store):
         Memory(action="read", name=" other ").run(store)
 
 
-def test_saved_procedure_is_revisable(store: Store):
-    for letter in ["a", "b"]:
-        payload = {"action": "save", "name": "repeat", "steps": [{"keys": [letter]}]}
-        ProcedureRequest.model_validate(payload).resolve(store)
-    assert store.items()[0]["value"]["steps"][0]["keys"] == ["b"]
-    assert ProcedureRequest(action="list").resolve(store) == {"procedures": ["repeat"]}
-    assert ProcedureRequest(action="read", name="repeat").resolve(store) == {"steps": [{"keys": ["b"]}]}
-    ProcedureRequest(action="delete", name="repeat").resolve(store)
-    with pytest.raises(ValueError):
-        ProcedureRequest(action="run", name="repeat").resolve(store)
-
-
-def test_procedure_stats_distinguish_imports_edits_rehearsals_and_runs(store: Store):
-    store.put("procedure", "setup", {"steps": []}, "from prior campaign")
-    store.put("procedure", "setup", {"steps": [{"keys": ["a"]}]})
-    store.record("result", {"name": "procedure", "output": {"rehearsal": True, "matched_keys": 1, "sent": 0}})
-    for outcome in [
-        {"sent": 0, "interrupted": "wrong menu"},
-        {"sent": 2, "interrupted": "after check failed"},
-        {"sent": 0, "captures": []},
-        {"sent": 0, "captures": [{"count": 3}]},
-        {"sent": 4, "captures": []},
-    ]:
-        store.record("batch", {"procedure": "setup"})
-        store.record("result", {"name": "procedure", "output": outcome})
-    assert store.stats["procedures"] == 5
-    assert store.stats["procedure_writes"] == 1
-    assert store.stats["procedure_tests"] == 1
-    assert store.stats["procedure_finishes"] == 2
-    assert store.stats["procedure_keys"] == 4
-    original = store.stats.copy()
-    old = {k: v for k, v in store.stats.items() if not k.startswith("procedure_")}
-    with store.db:
-        store.db.execute("UPDATE state SET body=? WHERE name='stats'", (json.dumps(old),))
-    assert catalog(store.directory / "history.sqlite3")["stats"] == original
-    seq = store.last_id
-    store.close()
-    reopened = Store(store.directory)
-    try:
-        assert reopened.stats == original and reopened.last_id == seq
-    finally:
-        reopened.close()
-
-
 async def test_campaign_isolation_reopen_inherit_selectively(settings: Settings):
     registry = Registry(settings)
     try:
@@ -108,11 +63,12 @@ async def test_campaign_isolation_reopen_inherit_selectively(settings: Settings)
         assert not (store.directory / "game" / "art" / "ogg").exists()
         assert store.item("document", "docs/manual/001") == "guide material"
         store.put("note", "scratchpad", "learned")
-        store.put("procedure", "setup", {"steps": [{"keys": ["a"]}]})
+        store.put("file", "software/setup.py", {"text": "print(1)"})
+        store.put("file", "state.json", {"text": "1"})
         b = registry.create(NewCampaign(config=Experiment(name="B"), inherit_from=campaign.id, inherit_notes=True))
-        c = registry.create(NewCampaign(config=Experiment(name="C"), inherit_from=campaign.id, inherit_procedures=True))
+        c = registry.create(NewCampaign(config=Experiment(name="C"), inherit_from=campaign.id, inherit_software=True))
         assert [i["name"] for i in b.store.items()] == ["scratchpad"]
-        assert [i["name"] for i in c.store.items()] == ["setup"]
+        assert [i["name"] for i in c.store.items()] == ["software/setup.py"]
         assert len(registry.entries()) == 3
         store.put("note", "scratchpad", "different")
         with pytest.raises(ValueError):
@@ -121,7 +77,7 @@ async def test_campaign_isolation_reopen_inherit_selectively(settings: Settings)
             registry.get("../bad")
         await registry.close()
         assert registry.get(b.id).store.item("note", "scratchpad") == "learned"
-        assert registry.get(c.id).store.item("procedure", "setup")["steps"] == [{"keys": ["a"]}]
+        assert registry.get(c.id).store.item("file", "software/setup.py")["text"] == "print(1)"
     finally:
         await registry.close()
 
@@ -159,7 +115,7 @@ async def test_checkpoint_copies_are_independent_of_inheritance(settings: Settin
 def test_context_rebuild_discards_private_fields_and_keeps_retrieval_and_operator(store: Store):
     config = Experiment(name="A", context=8192, objective="A new goal")
     store.put("note", "scratchpad", "Check the roster")
-    store.put("procedure", "Assign", {"steps": []})
+    store.put("file", "software/Assign.py", {"text": "pass"})
     store.record("message", {"text": "Switch tasks"})
     store.record("result", {"name": "observe", "output": {"final": "large" * 1000}, "args": "{}"})
     screen = Screen(20, ("current game",))
@@ -192,13 +148,13 @@ def test_complete_tool_pairs_without_reasoning(store: Store):
     assert [m["tool_call_id"] for m in w.messages[1:]] == ["one", "two"]
 
 
-def test_saved_procedures_stay_discoverable_as_memory_grows(store: Store):
-    store.put("procedure", "roster", {"description": "Gather skill levels", "steps": []})
+def test_workspace_files_stay_discoverable_as_memory_grows(store: Store):
+    store.put("file", "software/roster.py", {"text": "pass"})
     for n in range(36):
         store.put("note", f"day/{n}", "done")
     add_document(store, "reference", "long reference")
     index = memory_index(store)
-    assert index.startswith("procedure roster Gather skill levels")
+    assert index.startswith("file software/roster.py")
     assert "day/35" in index and "38 total entries" in index
 
 

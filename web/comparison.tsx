@@ -14,7 +14,8 @@ function knowledge(campaign: Entry, campaigns: Entry[]) {
     const parts = [
       mode.inherit_notes && "Notes",
       mode.inherit_knowledge && "Knowledge",
-      mode.inherit_procedures && "Procedures",
+      mode.inherit_software && "Software",
+      mode.inherit_procedures && "Legacy procedures",
     ].filter(Boolean);
     sources.push(
       parts.join(" + ") + " from " + (parent?.config.name ?? mode.inherit_from),
@@ -51,7 +52,7 @@ export function Comparison({ campaigns, close, select }: Props) {
       return -(c.progress?.agenda?.law_steps_remaining ?? Infinity);
     if (order === "active") return c.progress?.review?.active ?? -Infinity;
     if (order === "speed") return rate(s);
-    if (order === "procedures") return s.procedure_finishes;
+    if (order === "commands") return s.commands;
     if (order === "batch") return s.batches ? s.keys / s.batches : 0;
     if (order === "cost") return s.keys ? -s.completion / s.keys : -Infinity;
     return c.updated;
@@ -111,7 +112,7 @@ export function Comparison({ campaigns, close, select }: Props) {
             <option value="agenda">Closest laws to Elite</option>
             <option value="active">Most active members observed</option>
             <option value="speed">Fastest generation</option>
-            <option value="procedures">Most procedures finished</option>
+            <option value="commands">Most shell runs</option>
             <option value="batch">Most keys per batch</option>
             <option value="cost">Fewest output tokens per key</option>
           </select>
@@ -129,7 +130,7 @@ export function Comparison({ campaigns, close, select }: Props) {
             ["Turns", s.turns.toLocaleString()],
             ["Runtime", elapsed(s.runtime)],
             ["Resets", s.resets],
-            ["Finished / run", s.procedure_finishes + " / " + s.procedures],
+            ["Shell errors / runs", s.command_errors + " / " + s.commands],
             ["Agent keys", s.keys.toLocaleString()],
             ["Keys / batch", s.batches ? (s.keys / s.batches).toFixed(2) : "—"],
             ["Output tokens", (s.estimated ? "≈" : "") + compact(s.completion)],
@@ -154,8 +155,10 @@ export function Comparison({ campaigns, close, select }: Props) {
               </div>
               <div class="small source">{knowledge(c, campaigns)}</div>
               <div class="small muted">
-                Procedures · {s.procedure_writes} writes · {s.procedure_tests}{" "}
-                rehearsals · {s.procedure_keys} keys in completed runs
+                Workspace · {s.file_writes} file revisions · {s.command_keys}{" "}
+                keys via Python
+                {s.peak_bytes > 0 &&
+                  " · " + (s.peak_bytes / 1048576).toFixed(1) + " MiB peak"}
               </div>
               {c.mode?.checkpoint_from && (
                 <div class="small muted" title={c.mode.checkpoint_sha256 || ""}>

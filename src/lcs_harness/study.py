@@ -12,7 +12,7 @@ from typing import Self
 
 from pydantic import Field, model_validator
 
-from . import lcs
+from . import docker, lcs
 from .campaign import Campaign, Registry
 from .config import Experiment, NewCampaign, Profile, Strict
 from .evaluate import report
@@ -93,6 +93,7 @@ def compact(result: Data) -> Data:
             "change",
             "days",
             "generation_tps",
+            "audits",
             "cache_fraction",
             "unpaired_tools",
             "unconfirmed_inputs",
@@ -155,6 +156,10 @@ class Trial:
             spec = NewCampaign(config=Experiment.model_validate(experiment), **values)
             self.c = registry.create(spec)
             self.save(id=self.c.id, state="ready", attempts=0, active=0.0, recoveries=0)
+        self.permit = asyncio.Event()
+        self.c.study_gate = self.permit
+        if not self.c.store.get("study_hold", self.info["state"] == "operator"):
+            self.permit.set()
         if not self.c.store.latest("trial"):
             self.c.store.record(
                 "trial",
@@ -166,6 +171,12 @@ class Trial:
                     "native": arm.native,
                     "budget": self.limits.model_dump(),
                     "study_sha256": digest(study.model_dump()),
+                    "workspace": {
+                        "image": docker.image(),
+                        "memory_mib": registry.settings.workspace.memory_mib,
+                        "cpus": registry.settings.workspace.cpus,
+                        "timeout": registry.settings.workspace.timeout,
+                    },
                 },
             )
 
@@ -189,7 +200,7 @@ class Trial:
         c = self.c
         if c.store.latest("trial_end"):
             return await self.finish("already recorded")
-        if self.info["state"] == "operator":
+        if not self.permit.is_set() or c.study_stopped:
             return {"state": "operator"}
         spent = self.consumed()
         if spent >= self.limits.seconds or self.budget():
@@ -204,7 +215,10 @@ class Trial:
                 raise ValueError("Requested context exceeds measured native allocation")
             c.store.record("backend", backend)
         self.save(state="playing", attempts=self.info["attempts"] + 1)
-        await c.game.connect()
+        async with c.controls:
+            if not self.permit.is_set() or c.study_stopped:
+                return {"state": "operator"}
+            await c.game.connect()
         if not c.store.latest("start_grid"):
             frame = c.game.screen
             grid = hashlib.sha256(encode([frame.lines, frame.runs]).encode()).hexdigest()
@@ -232,7 +246,11 @@ class Trial:
         deadline = self.limits.seconds - spent
         cap = min(deadline, self.study.slice_seconds) if self.native else deadline
         began = time.monotonic()
-        await c.control("start")
+        await c.control("start", study=True)
+        if not self.permit.is_set() or c.study_stopped:
+            c.override = None
+            self.save(state="operator")
+            return {"state": "operator"}
         agent = c.agent
         task = c.task
         assert agent and task
@@ -247,9 +265,10 @@ class Trial:
         used = spent + time.monotonic() - began
         self.save(active=used)
         c.override = None
-        if c.agent is not agent or c.status == "manual" or (c.reason == "Paused by operator." and not timed_out):
-            self.save(state="operator")
-            return {"state": "operator"}
+        async with c.controls:
+            if c.agent is not agent or c.status == "manual" or not self.permit.is_set() or c.study_stopped:
+                self.save(state="operator")
+                return {"state": "operator"}
         if reason := self.budget():
             return await self.finish(reason)
         if used >= self.limits.seconds:
@@ -259,7 +278,13 @@ class Trial:
             return {"state": "yielded"}
         exit_event = c.store.latest("exit")
         recoverable = bool(c.status == "stopped" and c.game.saves and exit_event and exit_event["body"].get("code"))
-        if (c.reason.startswith("Repetition") or recoverable) and self.info["recoveries"] < self.limits.recoveries:
+        connection = bool(
+            self.native
+            and c.reason.startswith(("APIConnectionError", "APITimeoutError", "ConnectionError", "TimeoutError"))
+        )
+        if (c.reason.startswith("Repetition") or recoverable or connection) and self.info[
+            "recoveries"
+        ] < self.limits.recoveries:
             self.save(state="recover", recoveries=self.info["recoveries"] + 1)
             c.store.record("recovery", {"reason": c.reason, "attempt": self.info["recoveries"]})
             return {"state": "recover"}
@@ -274,10 +299,11 @@ class Trial:
         summary = self.analyze()
         if c.game.frame and (lcs.at_base(c.game.screen) or lcs.at_title(c.game.screen)):
             try:
-                await c.control("stop")
+                await c.control("stop", study=True)
             except ValueError as exc:
                 self.save(cleanup=str(exc))
         self.save(state="done", summary=summary, live_menu=c.game.terminal is not None)
+        c.study_gate = None
         return {"state": "done", "summary": summary}
 
     def analyze(self) -> Data:

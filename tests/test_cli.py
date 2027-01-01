@@ -66,7 +66,7 @@ def test_headless_profile_defaults_and_overrides(settings: Settings):
     )
 
 
-@pytest.mark.parametrize("mode", ["notes", "procedures", "both"])
+@pytest.mark.parametrize("mode", ["notes", "software", "both"])
 def test_choose_knowledge_independently_of_checkpoint(settings: Settings, tmp_path: Path, mode: str):
     extra = tmp_path / "guide.txt"
     extra.write_text("Check the menu.", encoding="utf-8-sig")
@@ -85,7 +85,7 @@ def test_choose_knowledge_independently_of_checkpoint(settings: Settings, tmp_pa
         ),
     )
     assert spec and spec.checkpoint_from == "save" and spec.inherit_from == "player"
-    assert spec.inherit_notes == (mode != "procedures") and spec.inherit_procedures == (mode != "notes")
+    assert spec.inherit_notes == (mode != "software") and spec.inherit_software == (mode != "notes")
     assert spec.manual and spec.documents == "Check the menu."
 
 
@@ -115,17 +115,17 @@ async def test_headless_create_and_resume_use_the_same_journal(settings: Setting
     monkeypatch.setattr(Campaign, "control", control)
     reg = Registry(settings)
     parent = reg.create(NewCampaign(config=Experiment(name="Parent")))
-    parent.store.put("procedure", "visit", {"steps": [{"keys": ["r"]}]})
+    parent.store.put("file", "software/visit.py", {"text": "print(2)"})
     parent.store.put("note", "private", "Keep separate")
     await reg.close()
-    cmd = arguments("--name", "New", "--inherit-from", parent.id, "--inherit", "procedures", "--turns", "4")
+    cmd = arguments("--name", "New", "--inherit-from", parent.id, "--inherit", "software", "--turns", "4")
     assert await headless(settings, cmd) == 0
     ident = capsys.readouterr().out.splitlines()[0].split()[-1]
     assert await headless(settings, arguments("--resume", ident, "--turns", "3")) == 0
     run = reg.get(ident)
     try:
         assert run.store.config.name == "New" and run.store.config.turn_limit == 3
-        assert run.store.item("procedure", "visit") and not run.store.item("note", "private")
+        assert run.store.item("file", "software/visit.py") and not run.store.item("note", "private")
         assert run.reason == "Reached 3 turns in this run."
     finally:
         await reg.close()

@@ -4,7 +4,7 @@ from hypothesis import strategies as st
 from pydantic import ValidationError
 
 from lcs_harness import lcs
-from lcs_harness.procedures import Params, Procedure, Step, compile_steps, execute
+from lcs_harness.batch import PlayRequest
 from lcs_harness.screen import GameExited, Screen, expand_keys
 from lcs_harness.session import Session
 
@@ -51,7 +51,7 @@ def test_name_path_restrictions(key):
 
 
 def plan(**step):
-    return compile_steps(Procedure(steps=[Step(**step)]))
+    return PlayRequest(**step)
 
 
 async def test_each_key_logged_but_display_is_selective(session: Session):
@@ -190,41 +190,17 @@ async def test_stop_warns_if_base_exit_did_not_update_a_save(session: Session, m
     assert len(session.store.events(kind="exit")) == 1
 
 
-async def test_parameterized_workflow_with_collection(session: Session):
-    procedure = Procedure.model_validate(
-        {
-            "steps": [
-                {"when": "Absent", "keys": ["z"]},
-                {"guard": "Roster", "keys": ["{letter}"], "after": "key={letter}"},
-                {"capture": {"label": "{letter} {group}", "first": 2, "contains": "key="}},
-            ]
-        }
-    )
-    steps = compile_steps(procedure, {"group": "staff"}, [{"letter": "a"}, {"letter": "b"}])
-    output = await session.batch(steps, lambda: False, "collect")
-    assert output["sent"] == 2
-    assert output["captures"] == [
-        {"label": "a staff", "count": 1, "lines": ["key=a"]},
-        {"label": "b staff", "count": 1, "lines": ["key=b"]},
-    ]
-    assert session.store.stats["procedures"] == 1
-
-
-def test_macro_limits_validate_every_row_before_input():
-    proc = Procedure(steps=[Step(keys=["{key}"])])
-    cases: list[list[Params]] = [[{"key": "a"}, {}], [{"key": "abc"}] * 60, [{"key": "a"}] * 101, []]
-    for rows in cases:
-        with pytest.raises(ValueError):
-            compile_steps(proc, rows=rows)
+def test_validate_entire_batch_before_input():
     with pytest.raises(ValidationError):
-        Step.model_validate({"keys": ["x"], "command": "text"})
+        PlayRequest.model_validate({"keys": ["x"], "command": "text"})
     with pytest.raises(ValueError):
-        plan(keys=["x"], inspect=[2])
-    assert plan(keys=["{x.__class__}"])[0].keys == list("{x.__class__}")
+        plan(keys=["x"], inspect=[2]).expand()
+    assert plan(keys=["{x.__class__}"]).expand() == list("{x.__class__}")
 
 
 async def test_unsettled_interrupts_without_next_key(session: Session):
-    result = await execute(
-        plan(keys=["a", "b"]), session.screen, lambda key: session.press(key, "agent"), lambda: False, lambda: True
+    batch = plan(keys=["a", "b"])
+    result = await batch.execute(
+        batch.expand(), session.screen, lambda key: session.press(key, "agent"), lambda: False, lambda: True
     )
     assert result["sent"] == 1 and "settle" in result["interrupted"]

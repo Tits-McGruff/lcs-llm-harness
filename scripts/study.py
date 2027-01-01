@@ -10,7 +10,6 @@ from typing import Any
 
 import uvicorn
 from filelock import FileLock
-from qualify import adapter
 
 from lcs_harness.campaign import Registry
 from lcs_harness.cli import access_token
@@ -19,6 +18,11 @@ from lcs_harness.evaluate import report
 from lcs_harness.store import Data, encode
 from lcs_harness.study import Study, Trial, compact, durable, initialize, load
 from lcs_harness.web import create_app
+
+if __package__:
+    from .qualify import adapter
+else:
+    from qualify import adapter
 
 
 @asynccontextmanager
@@ -34,7 +38,15 @@ async def dashboard(cfg: Settings, port: int | None):
     with FileLock(cfg.data_dir / ".server.lock", timeout=0):
         app = create_app(cfg, access_token(cfg))
         server = uvicorn.Server(
-            uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", access_log=False, proxy_headers=False)
+            uvicorn.Config(
+                app,
+                host=cfg.dashboard.host,
+                port=port,
+                log_level="warning",
+                access_log=False,
+                proxy_headers=False,
+                timeout_graceful_shutdown=4,
+            )
         )
         task = asyncio.create_task(server.serve())
         try:
@@ -43,7 +55,7 @@ async def dashboard(cfg: Settings, port: int | None):
                     await task
                     raise RuntimeError("Dashboard failed to start")
                 await asyncio.sleep(0.05)
-            print(f"Dashboard on http://127.0.0.1:{port} using the normal local access code", flush=True)
+            print(f"Dashboard on {cfg.dashboard.host}:{port} using the normal local access code", flush=True)
             yield app.state.registry
         finally:
             server.should_exit = True
@@ -85,9 +97,15 @@ async def run(cfg: Settings, plan: Study, root: Path, options: argparse.Namespac
             model = setup["models"][arm.native]["id"] if arm.native else None
             trial = Trial(registry, root, plan, name, seed, arm, model)
             while True:
-                if (root / "pause").exists() or trial.info["state"] == "operator":
+                if (root / "pause").exists() or trial.c.study_stopped:
                     durable(root / "status.json", {"state": "paused", "trial": name})
                     return
+                if not trial.permit.is_set():
+                    durable(root / "status.json", {"state": "operator", "trial": name})
+                    if not options.dashboard:
+                        return
+                    await trial.permit.wait()
+                    continue
                 durable(root / "status.json", {"state": "running", "trial": name, "id": trial.c.id})
                 try:
                     if arm.native:
@@ -102,8 +120,7 @@ async def run(cfg: Settings, plan: Study, root: Path, options: argparse.Namespac
                     trial.save(state="error", error=f"{type(exc).__name__} {str(exc)[:400]}")
                     raise
                 if outcome == "operator":
-                    durable(root / "status.json", {"state": "operator", "trial": name})
-                    return
+                    continue
                 if outcome in {"done", "failed"}:
                     print(
                         encode(
@@ -168,9 +185,17 @@ def main():
     cli.add_argument("--plan", type=Path, help="JSON plan. Omit to resume the recorded plan.")
     cli.add_argument("--native", type=Path, help="Optional trusted local benchmark adapter settings")
     cli.add_argument("--report", action="store_true", help="Rescore from the journals only")
-    cli.add_argument("--dashboard", type=int, help="Also serve a shared, authenticated loopback dashboard on this port")
+    cli.add_argument(
+        "--dashboard",
+        type=int,
+        nargs="?",
+        const=0,
+        help="Serve the authenticated dashboard using the configured host and optional port override",
+    )
     opt = cli.parse_args()
     cfg = Settings.load(opt.config.resolve())
+    if opt.dashboard == 0:
+        opt.dashboard = cfg.dashboard.port
     plan = Study.model_validate_json((opt.plan or opt.folder / "study.json").read_text(encoding="utf-8-sig"))
     opt.folder.mkdir(parents=True, exist_ok=True)
     with FileLock(opt.folder / ".study.lock", timeout=0):

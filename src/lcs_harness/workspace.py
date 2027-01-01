@@ -1,0 +1,335 @@
+"""One short-lived, offline Docker command at a time. Only terminal and memory RPCs cross the boundary."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import hashlib
+import json
+import time
+from contextlib import suppress
+from pathlib import PurePosixPath
+from typing import Any, Literal
+from uuid import uuid4
+
+from pydantic import Field
+
+from . import docker
+from .batch import MAX_KEYS, PlayRequest
+from .config import Strict
+from .memory import Memory, valid_name
+from .screen import GameExited, Screen
+from .session import Session
+from .store import Data, encode
+
+
+def observation(session: Session, at: int | None) -> Screen:
+    if at is None:
+        return session.screen
+    event = session.store.event(at)
+    if event["kind"] != "screen":
+        raise ValueError("Use a screen event ID")
+    return Screen.restore(event["body"]["screen"])
+
+
+class History(Strict):
+    query: str = Field("", max_length=200)
+    before: int | None = Field(None, ge=1, le=2**63 - 1)
+    limit: int = Field(10, ge=1, le=20)
+
+
+class File(Strict):
+    size: int = Field(ge=0, le=2**63 - 1)
+    executable: bool
+    text: str | None = None
+    base64: str | None = None
+
+    def checked(self) -> Data:
+        value = self.model_dump(exclude_none=True)
+        if self.text is not None or self.base64 is not None:
+            data = self.text.encode() if self.text is not None else base64.b64decode(self.base64 or "", validate=True)
+            if len(data) != self.size or self.size > 131072:
+                raise ValueError("Invalid workspace file size")
+            value["sha256"] = hashlib.sha256(data).hexdigest()
+        return value
+
+
+def portable(name: str, value: Data) -> bool:
+    return name.startswith("software/") and ("text" in value or "base64" in value)
+
+
+class Command:
+    """Host side of the container's line-delimited request/response channel."""
+
+    def __init__(self, game: Session, stop: asyncio.Event, command: str):
+        self.game = game
+        self.db = db = game.store
+        self.stop = stop
+        self.command = command
+        self.volume = db.get("volume") or "lcs-work-" + uuid4().hex
+        self.name = "lcs-cmd-" + uuid4().hex
+        self.start = game.frame_id
+        self.sent = 0
+        self.halted = ""
+        self.output = bytearray()
+        self.files: dict[str, Data] = {}
+        self.previous = {f["name"]: f["value"] for f in db.items() if f["kind"] == "file"}
+        self.seed = {} if db.get("volume") else {k: v for k, v in self.previous.items() if portable(k, v)}
+        self.seq = db.record(
+            "command",
+            {
+                "command": command,
+                "container": self.name,
+                "image": docker.image(),
+                "memory_mib": game.workspace.memory_mib,
+                "cpus": game.workspace.cpus,
+                "timeout": game.workspace.timeout,
+                "start_screen": self.start,
+            },
+        )
+
+    async def call(self, op: str, args: Data) -> Any:
+        if op == "grid":
+            at = args.get("at")
+            if at is not None and (type(at) is not int or not 1 <= at < 2**63):
+                raise ValueError("Expected a screen ID")
+            if at is None:
+                await self.game.refresh()
+            grid = observation(self.game, at).as_dict()
+            grid.pop("title", None)
+            return {"id": at or self.game.frame_id, **grid}
+        if op == "history":
+            request = History.model_validate(args)
+            return [
+                {
+                    "id": row["id"],
+                    "text": "\n".join(row["body"]["screen"]["lines"]),
+                    "transient": row["body"].get("transient", False),
+                }
+                for row in self.db.events(
+                    kind="screen", query=request.query, before=request.before, limit=request.limit
+                )
+            ]
+        if op == "memory":
+            return Memory.model_validate(args).run(self.db)
+        if op != "play":
+            raise ValueError("Unknown game call")
+        if self.halted:
+            raise ValueError(self.halted)
+        request = PlayRequest.model_validate(args)
+        await self.game.refresh()
+        result = await self.game.batch(request, self.stop.is_set, limit=MAX_KEYS - self.sent, command=self.seq)
+        self.sent += result["sent"]
+        if reason := result.get("interrupted"):
+            self.halted = reason
+            raise ValueError(reason)
+        return {**result, "text": self.game.screen.text}
+
+    def file(self, packet: Data) -> None:
+        name = packet.get("name")
+        if not isinstance(name, str) or not 1 <= len(name) <= 1024 or not name.isprintable():
+            raise ValueError("Invalid workspace name")
+        path = PurePosixPath(name)
+        if path.is_absolute() or ".." in path.parts or str(path) != name or len(self.files) >= 512:
+            raise ValueError("Invalid workspace file")
+        value = File.model_validate(packet["value"]).checked()
+        self.files[name] = value
+        if sum(v["size"] for v in self.files.values() if "sha256" in v) > 2097152:
+            raise ValueError("Workspace snapshot too large")
+
+    def finish(self, packet: Data) -> Data:
+        warning = str(packet.get("warning", ""))[:300]
+        changes = []
+        for name, value in self.files.items():
+            if value != self.previous.get(name):
+                changes.append(self.db.put("file", name, value))
+        if not warning:
+            for name in sorted(self.previous.keys() - self.files.keys()):
+                changes.append(self.db.put("file", name, None))
+        peak = packet.get("peak_bytes")
+        result: Data = {
+            "exit_code": int(packet["exit_code"]),
+            "file_events": changes,
+            "peak_bytes": peak if type(peak) is int and peak >= 0 else None,
+        }
+        if warning:
+            result["snapshot_warning"] = warning
+        return result
+
+    async def exchange(self, process: asyncio.subprocess.Process) -> Data:
+        reader, writer = process.stdout, process.stdin
+        assert reader and writer
+        writer.write(encode({"command": self.command, "seed": self.seed}).encode() + b"\n")
+        await writer.drain()
+        ready = False
+        calls = 0
+        while raw := await reader.readline():
+            row = json.loads(raw)
+            if not isinstance(row, dict):
+                raise ValueError("Malformed message")
+            op = row.get("op")
+            if not ready:
+                if op != "ready":
+                    raise ValueError("Missing workspace acknowledgement")
+                ready = True
+                if self.seed or not self.db.get("volume"):
+                    self.db.record(
+                        "workspace",
+                        {"inherited": sorted(self.seed), "volume": self.volume},
+                        state={"volume": self.volume},
+                    )
+                continue
+            if op == "file":
+                self.file(row)
+                continue
+            if op == "exit":
+                return self.finish(row)
+            calls += 1
+            if calls > 256 or self.stop.is_set():
+                raise ValueError("Command interrupted or exceeded 256 game calls")
+            args = row.get("args")
+            if not isinstance(args, dict) or len(raw) > 64000 or not isinstance(op, str):
+                raise ValueError("Invalid game request")
+            try:
+                response = {"value": await self.call(op, args)}
+            except (ValueError, TypeError, RecursionError) as exc:
+                response = {"error": str(exc)[:900]}
+            writer.write(encode(response).encode() + b"\n")
+            await writer.drain()
+        return {
+            "interrupted": "Container exited before the command finished. Check output and files before continuing."
+        }
+
+    async def capture(self, stream: asyncio.StreamReader):
+        while chunk := await stream.read(16384):
+            self.output.extend(chunk[: max(0, 65537 - len(self.output))])
+
+    async def run(self) -> Data:
+        config = self.game.workspace
+        process = await asyncio.create_subprocess_exec(
+            *docker.command(config, self.name, self.volume),
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            limit=1024 * 1024,
+        )
+        assert process.stderr
+        capture = asyncio.create_task(self.capture(process.stderr))
+        interrupted = asyncio.create_task(self.stop.wait())
+        dialog = asyncio.create_task(self.exchange(process))
+        try:
+            await asyncio.wait([dialog, interrupted], timeout=config.timeout + 10, return_when=asyncio.FIRST_COMPLETED)
+            if interrupted.done() or not dialog.done():
+                return {
+                    "interrupted": "Operator stopped the command" if self.stop.is_set() else "Shell time limit reached"
+                }
+            result = dialog.result()
+            code = await asyncio.wait_for(process.wait(), 5)
+            if code:
+                result["exit_code"] = code
+                if code == 125 and not self.db.get("volume"):
+                    result["error"] = "Docker launch failed. Ask the operator to run workspace setup."
+            return result
+        finally:
+            interrupted.cancel()
+            if process.returncode is None:
+                with suppress(OSError):
+                    await docker.remove(config, self.name)
+                if process.returncode is None:
+                    with suppress(ProcessLookupError):
+                        process.kill()
+            if not dialog.done():
+                # Let any key already handed to Windows finish recording its observation.
+                with suppress(Exception):
+                    await asyncio.wait_for(asyncio.shield(dialog), 4)
+                dialog.cancel()
+            await asyncio.gather(dialog, interrupted, return_exceptions=True)
+            with suppress(TimeoutError):
+                await asyncio.wait_for(capture, 4)
+                await asyncio.wait_for(process.wait(), 3)
+
+
+class Shell(Strict):
+    command: str = Field(min_length=1, max_length=24000)
+
+    async def invoke(self, session: Session, stop: asyncio.Event) -> Data:
+        if stop.is_set():
+            return {"interrupted": "Stopped before launch"}
+        if not self.command.strip() or "\0" in self.command:
+            raise ValueError("Supply a nonempty shell command without NUL")
+        job = Command(session, stop, self.command)
+        begin = time.monotonic()
+        try:
+            result = await job.run()
+        except GameExited:
+            session.store.record("execution", {"command": job.seq, "exit": True, "sent": job.sent})
+            raise
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError, RecursionError, OverflowError) as exc:
+            result = {"interrupted": f"Shell failed ({type(exc).__name__}). Check the current game before retrying."}
+        if job.halted:
+            result["interrupted"] = job.halted
+        output = job.output[:65536].decode(errors="replace")
+        if len(job.output) > 65536:
+            output += "\n[Output limited to 64 KiB]"
+        result.update(
+            sent=job.sent,
+            start_screen=job.start,
+            end_screen=session.frame_id,
+            seconds=round(time.monotonic() - begin, 3),
+        )
+        event = session.store.record(
+            "execution", {"command": job.seq, "line": self.command, **result, "output": output}
+        )
+        if len(output) > 8000:
+            output = output[:5500] + f"\n[Full output in execution #{event}]\n" + output[-2000:]
+        if job.sent or job.halted:
+            result["final"] = session.screen.describe()
+        return {**result, "execution": event, "output": output}
+
+
+class Trigger(Strict):
+    action: Literal["set", "list", "remove"]
+    name: str = ""
+    command: str = Field("", max_length=2000)
+    when: str = Field("", max_length=200)
+    times: int = Field(1, ge=1, le=25)
+
+    def apply(self, session: Session) -> Data:
+        rules = session.store.get("triggers", {})
+        if self.action == "list":
+            return {"triggers": rules}
+        name = valid_name(self.name)
+        if self.action == "set":
+            if not self.command.strip() or not self.when.strip() or "\0" in self.command:
+                raise ValueError("Supply command and literal screen text in when")
+            if name not in rules and len(rules) >= 8:
+                raise ValueError("At most eight triggers")
+            rules[name] = {
+                "when": self.when,
+                "command": self.command,
+                "remaining": self.times,
+                "after": session.frame_id,
+            }
+        else:
+            rules.pop(name, None)
+        session.store.record("trigger", self.model_dump(exclude_defaults=True), state={"triggers": rules})
+        return {"name": name, "active": name in rules}
+
+
+def trigger(session: Session) -> tuple[str, Shell] | None:
+    """Consume once before dispatch. Never retry a trigger whose outcome is unknown."""
+    rules = session.store.get("triggers", {})
+    for name, rule in list(rules.items()):
+        if rule["after"] >= session.frame_id or rule["when"].casefold() not in session.screen.text.casefold():
+            continue
+        rule["remaining"] -= 1
+        rule["after"] = session.frame_id
+        if not rule["remaining"]:
+            del rules[name]
+        session.store.record(
+            "trigger",
+            {"fired": name, "screen": session.frame_id, "remaining": rule["remaining"]},
+            state={"triggers": rules},
+        )
+        return name, Shell(command=rule["command"])
+    return None

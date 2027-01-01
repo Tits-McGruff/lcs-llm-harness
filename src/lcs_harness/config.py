@@ -1,5 +1,6 @@
 """Trusted host settings and independently editable experiment parameters."""
 
+import ipaddress
 import os
 import tomllib
 from pathlib import Path
@@ -78,7 +79,41 @@ def defaults() -> dict[str, Profile]:
     }
 
 
+class Dashboard(Strict):
+    host: str = "127.0.0.1"
+    port: int = Field(default=8765, ge=1, le=65535)
+
+    @field_validator("host")
+    @classmethod
+    def validate_host(cls, value: str) -> str:
+        return str(ipaddress.IPv4Address(value))
+
+
+class Workspace(Strict):
+    wsl_distribution: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$")
+    memory_mib: int = Field(default=512, ge=64, le=4096)
+    cpus: float = Field(default=1, ge=0.25, le=4)
+    timeout: int = Field(default=45, ge=5, le=300)
+
+    def docker(self) -> list[str]:
+        if self.wsl_distribution:
+            return [
+                "wsl.exe",
+                "--distribution",
+                self.wsl_distribution,
+                "--user",
+                "root",
+                "--cd",
+                "/",
+                "--exec",
+                "docker",
+            ]
+        return ["docker"]
+
+
 class Settings(Strict):
+    workspace: Workspace = Field(default_factory=Workspace)
+    dashboard: Dashboard = Field(default_factory=Dashboard)
     game_dir: Path | None = Field(default_factory=lcs.discover)
     data_dir: Path = Path("var")
     profiles: dict[str, Profile] = Field(default_factory=defaults, min_length=1)
@@ -151,5 +186,5 @@ class NewCampaign(Strict):
     documents: str = Field(default="", max_length=500_000)
     inherit_from: str | None = None
     inherit_notes: bool = False
-    inherit_procedures: bool = False
+    inherit_software: bool = False
     inherit_knowledge: bool = False

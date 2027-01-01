@@ -72,53 +72,28 @@ async def test_controls_replay_export_and_separate_copies(settings: Settings):
         ).status_code == 409
 
 
-async def test_recent_runs_respect_revision_and_playhead(settings: Settings):
+async def test_workspace_at_replay_position(settings: Settings):
     app = create_app(settings, TOKEN)
     registry = app.state.registry
-    c = registry.create(NewCampaign(config=Experiment(name="Procedures")))
-    db = c.store
-    spec = {"steps": [{"keys": ["a"]}]}
-    written = db.put("procedure", "visit", spec, "from previous")
-
-    def attempt(output):
-        tool = db.record("tool", {"name": "procedure"})
-        batch = db.record("batch", {"procedure": "visit"})
-        if output is None:
-            return batch
-        return db.record("result", {"tool": tool, "name": "procedure", "output": output})
-
-    success = attempt({"sent": 1})
-    lost = attempt(None)
-    blocked = attempt({"interrupted": "Wrong menu", "sent": 0})
-    revised = db.put("procedure", "visit", spec)
-    for _ in range(9):
-        attempt({"sent": 0, "captures": [{"count": 2}]})
-    last = db.last_id
-    db.put("procedure", "visit", None)
+    c = registry.create(NewCampaign(config=Experiment(name="Python")))
+    first = c.store.put("file", "software/report.py", {"text": "print(1)"}, "from previous")
+    second = c.store.put("file", "software/report.py", {"text": "print(2)"})
+    deleted = c.store.put("file", "software/report.py", None)
     try:
         async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app), base_url="http://test", headers=AUTH
+            transport=httpx.ASGITransport(app=app), base_url="http://test", headers={"Authorization": f"Bearer {TOKEN}"}
         ) as client:
 
-            async def entry(at):
+            async def item(at):
                 return (
                     await client.get(
-                        f"/api/campaigns/{c.id}/item", params={"kind": "procedure", "name": "visit", "at": at}
+                        f"/api/campaigns/{c.id}/item", params={"kind": "file", "name": "software/report.py", "at": at}
                     )
                 ).json()
 
-            assert (await entry(written))["runs"] == []
-            assert (await entry(success - 1))["runs"][0]["state"] == "No result"
-            old = await entry(blocked)
-            assert old["source"] == "from previous"
-            assert [r["id"] for r in old["runs"]] == [blocked, lost, success]
-            assert [r["state"] for r in old["runs"]] == ["Interrupted", "No result", "Finished"]
-            assert old["runs"][0]["reason"] == "Wrong menu"
-            assert old["runs"][-1]["inspections"] == old["runs"][-1]["captures"] == 0
-            assert (await entry(revised))["runs"] == []
-            assert len((await entry(last))["runs"]) == 8
-            assert (await entry(last))["runs"][0]["captures"] == 1
-            assert await entry(db.last_id) == {"value": None}
+            assert (await item(first))["source"] == "from previous"
+            assert (await item(second))["value"]["text"] == "print(2)"
+            assert (await item(deleted))["value"] is None
     finally:
         await registry.close()
 

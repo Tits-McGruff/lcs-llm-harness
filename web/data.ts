@@ -52,7 +52,8 @@ export interface Entry {
     inherit_from: string | null;
     inherit_notes: boolean;
     inherit_knowledge?: boolean;
-    inherit_procedures: boolean;
+    inherit_software?: boolean;
+    inherit_procedures?: boolean;
   };
   updated: number;
   status: string;
@@ -70,6 +71,10 @@ export interface Host {
 }
 export interface Session extends Entry {
   phase: string;
+  triggers?: Record<
+    string,
+    { command: string; when: string; remaining: number }
+  >;
   seq: number;
   context_used: number;
   connected: boolean;
@@ -178,6 +183,8 @@ export function merge(old: Snapshot, packet: Packet): Snapshot {
         "document",
         "request",
         "manifest",
+        "backend",
+        "command",
         "progress",
       ].includes(e.kind),
   );

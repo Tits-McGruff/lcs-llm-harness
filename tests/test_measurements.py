@@ -130,7 +130,7 @@ async def test_archive_branches_and_memory_restore_keep_knowledge(settings: Sett
         db.put("note", "scratchpad", "ahead")
         db.put("record", "roster", [2])
         db.put("note", "knowledge/map", "works")
-        db.put("script", "move", {"code": "1"})
+        db.put("file", "software/move.py", {"code": "1"})
         child = r.create(
             NewCampaign(config=Experiment(name="branch"), checkpoint_from=parent.id, checkpoint_at=mark["id"])
         )
@@ -138,7 +138,7 @@ async def test_archive_branches_and_memory_restore_keep_knowledge(settings: Sett
         assert saved.read_bytes() == b"second"
         changed = checkpoints.restore_operational(db, mark)
         assert len(changed) == 2 and db.item("note", "scratchpad") == "before" and db.item("record", "roster") == [1]
-        assert db.item("note", "knowledge/map") == "works" and db.item("script", "move")
+        assert db.item("note", "knowledge/map") == "works" and db.item("file", "software/move.py")
         path, _ = checkpoints.selected(db, mark["id"])
         path.write_bytes(b"altered")
         with pytest.raises(ValueError, match="changed checkpoint"):

@@ -13,19 +13,18 @@ from typing import Any
 import httpx
 from openai import APIConnectionError, APIStatusError
 
+from .batch import PlayRequest
 from .config import Profile
 from .context import LoopGuard, Window, clip, user
 from .delivery import receipt, watermark
 from .inference import Inference
 from .memory import Memory
-from .procedures import Procedure, compile_steps
-from .program import Script, trigger
 from .provenance import manifest
-from .rehearsal import rehearse
 from .screen import GameExited
 from .session import Session
 from .store import Data, encode
-from .tools import Handoff, Observation, PlayRequest, ProcedureRequest, validate
+from .tools import Handoff, Observation, validate
+from .workspace import Shell, Trigger, observation, trigger
 
 
 def context_error(exc: Exception) -> bool:
@@ -188,36 +187,21 @@ class Agent:
 
     async def dispatch(self, name: str, args: Any) -> Data:
         spec = validate(name, args)
-        if isinstance(spec, Script):
-            return await spec.invoke(self.session, self.stop.is_set)
+        if isinstance(spec, Shell):
+            return await spec.invoke(self.session, self.stop)
+        if isinstance(spec, Trigger):
+            return spec.apply(self.session)
         if isinstance(spec, Memory):
             return spec.run(self.store)
         if isinstance(spec, Handoff):
             return {"handoff": spec.summary}
         if isinstance(spec, Observation):
-            frame = self.session.screen
+            frame = observation(self.session, spec.at)
             if spec.first != 1 or spec.last is not None:
                 frame = frame.rows(spec.first, spec.last or len(frame.lines))
             return {"final": frame.describe(max_runs=2000)}
-        if isinstance(spec, PlayRequest):
-            route = spec.prepare(self.store)
-            result = await self.session.batch(compile_steps(route), self.stop.is_set)
-            if spec.save_as and result.get("sent") and "interrupted" not in result:
-                revision = self.store.put("procedure", spec.save_as, route.model_dump(exclude_defaults=True))
-                result["saved"] = {"name": spec.save_as, "revision": revision}
-                result["repeat_with_procedure"] = {"action": "run", "name": spec.save_as}
-            return result
-        assert isinstance(spec, ProcedureRequest)
-        outcome = spec.resolve(self.store)
-        if isinstance(outcome, Procedure):
-            plan = compile_steps(outcome, spec.args, spec.rows)
-            if spec.action == "test":
-                assert spec.at is not None
-                result = await rehearse(self.store, spec.at, plan)
-                result["final"] = "Unchanged live screen\n" + self.session.screen.describe()
-                return result
-            return await self.session.batch(plan, self.stop.is_set, spec.name)
-        return outcome
+        assert isinstance(spec, PlayRequest)
+        return await self.session.batch(spec, self.stop.is_set)
 
     async def act(self, response: Data) -> str:
         calls = response["calls"]
@@ -248,7 +232,7 @@ class Agent:
                 else:
                     self.phase = "acting"
                     output = await self.dispatch(name, args)
-                    if output.get("sent") or name in {"memory", "procedure", "compact", "script"}:
+                    if output.get("sent") or name in {"memory", "trigger", "compact", "shell"}:
                         acted = True
                     if name == "compact":
                         handoff = output["handoff"]
@@ -312,25 +296,25 @@ class Agent:
         return ""
 
     async def fire(self) -> None:
-        spec = trigger(self.store, self.session.screen)
-        if not spec or self.stop.is_set():
+        if self.stop.is_set() or not (firing := trigger(self.session)):
             return
+        name, spec = firing
         self.phase = "acting"
-        raw = spec.model_dump_json(exclude_defaults=True)
-        tool = self.store.record("tool", {"name": "script", "arguments": raw, "trigger": True})
+        raw = spec.model_dump_json()
+        tool = self.store.record("tool", {"name": "shell", "arguments": raw, "trigger": name})
         try:
-            output = await spec.invoke(self.session, self.stop.is_set)
+            output = await spec.invoke(self.session, self.stop)
         except GameExited:
             self.store.record(
-                "result", {"tool": tool, "trigger": True, "name": "script", "args": raw, "output": {"exit": True}}
+                "result", {"tool": tool, "trigger": name, "name": "shell", "args": raw, "output": {"exit": True}}
             )
             raise
-        if output.get("interrupted"):
-            await Script(action="disarm", name=spec.name).invoke(self.session, self.stop.is_set)
+        if output.get("interrupted") or output.get("error") or output.get("exit_code"):
+            Trigger(action="remove", name=name).apply(self.session)
         event = self.store.record(
-            "result", {"tool": tool, "trigger": True, "name": "script", "args": raw, "output": output}
+            "result", {"tool": tool, "trigger": name, "name": "shell", "args": raw, "output": output}
         )
-        self.window.messages.append(user("Triggered program " + spec.name + "\n" + receipt(self.store.event(event))))
+        self.window.messages.append(user("Triggered command " + name + "\n" + receipt(self.store.event(event))))
 
     async def run(self) -> str:
         details = manifest(self.config, self.profile)

@@ -40,7 +40,15 @@ const labels: Record<string, string> = {
   manual_boundary: "Manual control",
   manifest: "Run configuration",
   progress: "Game progress",
-  script: "Python script",
+  file: "Workspace file",
+  workspace: "Workspace initialized",
+  command: "Shell command",
+  execution: "Command result",
+  trigger: "Trigger",
+  trial: "Study started",
+  trial_end: "Study stopped",
+  backend: "Inference worker",
+  script: "Archived script",
   record: "Program record",
   hook: "Program trigger",
   window: "Context initialized",
@@ -54,7 +62,7 @@ const labels: Record<string, string> = {
   tool: "Tool call",
   result: "Tool result",
   interruption: "Interrupted",
-  procedure: "Procedure",
+  procedure: "Archived procedure",
   note: "Memory",
   document: "Document",
   message: "Operator",
@@ -90,6 +98,18 @@ const describe = (e: EventRow) => {
       return b.name + " · " + pretty(b.output);
     case "status":
       return b.status + " " + b.reason;
+    case "execution":
+      return (
+        (b.line || "") +
+        " · " +
+        (b.output || b.interrupted || "Exit " + b.exit_code)
+      );
+    case "file":
+      return (
+        b.name +
+        " · " +
+        (b.value === null ? "Deleted" : (b.value.size ?? 0) + " bytes")
+      );
     case "note":
     case "document":
     case "procedure":
@@ -178,7 +198,9 @@ function ActivityRow({
   const b = e.body;
   const problem =
     ["error", "interruption", "retry", "loop"].includes(e.kind) ||
-    (e.kind === "result" && (b.output.error || b.output.skipped));
+    (e.kind === "result" &&
+      (b.output.error || b.output.skipped || b.output.interrupted)) ||
+    (e.kind === "execution" && (b.exit_code !== 0 || b.interrupted));
   const Icon = problem
     ? TriangleAlert
     : e.kind === "message"
@@ -189,7 +211,7 @@ function ActivityRow({
           ? Wrench
           : e.kind === "note"
             ? Notebook
-            : e.kind === "procedure"
+            : e.kind === "file"
               ? Code2
               : e.kind === "checkpoint"
                 ? Database
@@ -202,7 +224,7 @@ function ActivityRow({
   const intro =
     e.kind === "status"
       ? b.status
-      : e.kind === "note" || e.kind === "procedure"
+      : e.kind === "note" || e.kind === "file"
         ? b.name
         : e.kind === "compaction"
           ? b.reason
@@ -236,7 +258,8 @@ function ActivityRow({
             ) : (
               <span class="cut mono">
                 {String(
-                  args?.name ||
+                  args?.command ||
+                    args?.name ||
                     args?.query ||
                     args?.summary ||
                     args?.text ||
@@ -247,22 +270,10 @@ function ActivityRow({
             <ChevronDown />
           </summary>
           {args?.guard && <div class="muted">Guard · {String(args.guard)}</div>}
-          <pre>{pretty(args)}</pre>
+          <pre>{args?.command || pretty(args)}</pre>
         </details>
-      ) : e.kind === "result" && b.output.rehearsal ? (
-        <details class="call">
-          <summary>
-            Rehearsal · {b.output.matched_keys} matched · no live input{" "}
-            <ChevronDown />
-          </summary>
-          {b.output.interrupted && (
-            <div class="warntext">{b.output.interrupted}</div>
-          )}
-          <Reports output={b.output} />
-          <button class="time" onClick={() => seek(b.output.start_screen)}>
-            View start #{b.output.start_screen}
-          </button>
-        </details>
+      ) : e.kind === "execution" ? (
+        <CommandResult event={e} seek={seek} />
       ) : e.kind === "result" &&
         (b.output.inspected?.length || b.output.captures?.length) ? (
         <Reports output={b.output} />
@@ -295,12 +306,14 @@ function ActivityFeed({ data, session, replay, seek, message }: Props) {
           e.body.output.skipped ||
           e.body.output.inspected?.length ||
           e.body.output.captures?.length ||
-          e.body.output.rehearsal
+          (e.body.output.interrupted && e.body.name !== "shell")
         );
       if (e.kind === "exit" && !e.body.code) return false;
       return ![
         "input",
         "manifest",
+        "backend",
+        "command",
         "request",
         "progress",
         "screen",
@@ -420,55 +433,87 @@ function ActivityFeed({ data, session, replay, seek, message }: Props) {
     </>
   );
 }
+function CommandResult({
+  event,
+  seek,
+  selected = false,
+}: {
+  event: EventRow;
+  seek: Props["seek"];
+  selected?: boolean;
+}) {
+  const b = event.body;
+  const ok = b.exit_code === 0 && !b.interrupted;
+  return (
+    <details class="shellRun" open={selected}>
+      <summary>
+        <span class={ok ? "" : "warntext"}>
+          {b.interrupted ? "Interrupted" : "Exit " + (b.exit_code ?? "—")}
+        </span>
+        <span class="cut mono">{b.line?.split("\n")[0] || "shell"}</span>
+        <ChevronDown />
+      </summary>
+      <div class="small muted">
+        {b.seconds?.toFixed(2)} s · {b.sent} keys
+        {b.peak_bytes
+          ? " · " + (b.peak_bytes / 1048576).toFixed(1) + " MiB peak"
+          : ""}
+      </div>
+      {b.line && <pre class="commandLine">{"$ " + b.line}</pre>}
+      <pre>{b.output || "(no output)"}</pre>
+      {b.interrupted && <p class="warntext">{b.interrupted}</p>}
+      {b.snapshot_warning && <p class="warntext">{b.snapshot_warning}</p>}
+      <div class="inline">
+        <button class="time" onClick={() => seek(event.id)}>
+          Replay #{event.id}
+        </button>
+        {b.start_screen > 0 && (
+          <button class="time" onClick={() => seek(b.start_screen)}>
+            Before
+          </button>
+        )}
+        {b.end_screen > 0 && (
+          <button class="time" onClick={() => seek(b.end_screen)}>
+            After
+          </button>
+        )}
+      </div>
+    </details>
+  );
+}
 interface LibraryDetail {
-  value: unknown;
+  value: any;
   source?: string;
-  runs?: {
-    id: number;
-    state: string;
-    sent?: number | null;
-    reason?: string;
-    inspections?: number;
-    captures?: number;
-  }[];
 }
 
 function Library({
   data,
   path,
-  procedures,
+  workspace,
   replay,
+  session,
   seek,
   notify,
-}: Props & { procedures: boolean }) {
+}: Props & { workspace: boolean }) {
   const [name, setName] = useState("");
   const [detail, setDetail] = useState<
     (LibraryDetail & { revision: number }) | null
   >(null);
   const items = data.items.filter(
-    (i) => ["script", "procedure"].includes(i.kind) === procedures,
+    (i) => !["note", "document"].includes(i.kind) === workspace,
   );
   items.sort(
     (a, b) =>
       Number(b.name === "scratchpad") - Number(a.name === "scratchpad") ||
-      Number(a.kind === "document") - Number(b.kind === "document"),
+      Number(b.name.startsWith("software/")) -
+        Number(a.name.startsWith("software/")) ||
+      Number(a.kind === "document") - Number(b.kind === "document") ||
+      a.name.localeCompare(b.name),
   );
   const current = items.find((i) => i.kind + "/" + i.name === name) || items[0];
   const revision = current?.revision;
   const loaded = detail?.revision === revision ? detail : null;
-  const lastRun =
-    procedures &&
-    data.events.find(
-      (e) =>
-        (e.kind === "result" && e.body.name === "procedure") ||
-        (e.kind === "batch" && e.body.procedure),
-    )?.id;
-  const refresh = procedures && replay ? data.seq : lastRun;
-  const selected =
-    replay && loaded?.runs?.some((run) => run.id === data.seq)
-      ? data.events.find((e) => e.id === data.seq && e.kind === "result")?.body
-          .output
-      : undefined;
+  const runs = data.events.filter((e) => e.kind === "execution").slice(0, 8);
   useEffect(() => {
     if (!current) return;
     const controller = new AbortController();
@@ -478,7 +523,7 @@ function Library({
         new URLSearchParams({
           name: current.name,
           kind: current.kind,
-          at: String(procedures ? data.seq : current.revision),
+          at: String(current.revision),
         }),
       undefined,
       controller.signal,
@@ -491,95 +536,119 @@ function Library({
         if (!controller.signal.aborted) notify(e.message);
       });
     return () => controller.abort();
-  }, [path, revision, refresh, replay]);
-  if (!current)
-    return (
-      <div class="empty">
-        {procedures ? <Code2 /> : <Notebook />}
-        {procedures
-          ? "No saved procedures or Python scripts at this point."
-          : "No notes or documents at this point."}
-      </div>
-    );
+  }, [path, revision]);
+  const rules = Object.entries(session.triggers || {});
   return (
     <div class="library scroll">
+      {workspace && (
+        <>
+          <div class="sectionheader">
+            <span class="kicker">Command results</span>
+            <span class="grow" />
+            <span class="small dim">/workspace</span>
+          </div>
+          <div class="usage">
+            {runs.map((event) => (
+              <CommandResult
+                key={event.id}
+                event={event}
+                seek={seek}
+                selected={replay && event.id === data.seq}
+              />
+            ))}
+            {!runs.length && (
+              <div class="small muted">
+                No recent commands. Search History for earlier runs.
+              </div>
+            )}
+            {!replay && rules.length > 0 && (
+              <details class="call">
+                <summary>Active triggers · {rules.length}</summary>
+                {rules.map(([name, t]) => (
+                  <div key={name}>
+                    <div class="small">
+                      {name} · when “{t.when}” · {t.remaining} left
+                    </div>
+                    <pre>{t.command}</pre>
+                  </div>
+                ))}
+              </details>
+            )}
+          </div>
+        </>
+      )}
       <div class="sectionheader">
         <span class="kicker">
-          {procedures ? "Procedures and scripts" : "Agent memory"}
+          {workspace ? "Workspace files" : "Agent memory"}
         </span>
         <span class="grow" />
         {items.length} {items.length === 1 ? "entry" : "entries"}
       </div>
-      <div class="itemlist">
-        {items.map((i: Item) => {
-          const Icon =
-            i.kind === "procedure"
-              ? Braces
-              : i.kind === "document"
-                ? BookOpen
-                : FileText;
-          return (
-            <button
-              class={i === current ? "chosen" : ""}
-              key={i.kind + "/" + i.name}
-              onClick={() => setName(i.kind + "/" + i.name)}
-            >
-              <Icon />
-              <span class="cut">
-                {i.kind === "script"
-                  ? "Py · "
-                  : i.kind === "record"
-                    ? "Data · "
-                    : ""}
-                {i.name}
-              </span>
-            </button>
-          );
-        })}
-      </div>
-      <div class="sectionheader">
-        <strong class="cut">{current.name}</strong>
-        <span class="grow" />
-        <button class="time" onClick={() => seek(current.revision)}>
-          Revision #{current.revision}
-        </button>
-      </div>
-      {procedures && loaded?.runs && (
-        <div class="usage small">
-          <div class="muted">
-            {loaded.source === "agent" ? "Agent-authored" : "Inherited"} ·{" "}
-            {loaded.runs.length
-              ? "Recent runs of this revision"
-              : "No runs of this revision yet"}
-          </div>
-          {loaded.runs.map((run) => (
-            <button key={run.id} class="ghost" onClick={() => seek(run.id)}>
-              <History />
-              <span>
-                {run.state}
-                {run.sent != null &&
-                  " · " + run.sent + (run.sent === 1 ? " key" : " keys")}
-                {run.state === "Finished" &&
-                  " · " + reportLabel(run.inspections, run.captures)}
-                {run.reason && <small>{run.reason}</small>}
-              </span>
-              <span class="grow" />
-              <span class="time">#{run.id}</span>
-            </button>
-          ))}
-          {selected && <Reports output={selected} key={data.seq} />}
+      {!current ? (
+        <div class="empty">
+          {workspace ? <Code2 /> : <Notebook />}
+          {workspace
+            ? "No saved files at this point."
+            : "No notes or documents at this point."}
         </div>
+      ) : (
+        <>
+          <div class="itemlist">
+            {items.map((i: Item) => {
+              const Icon =
+                i.kind === "file"
+                  ? Braces
+                  : i.kind === "document"
+                    ? BookOpen
+                    : FileText;
+              return (
+                <button
+                  class={i === current ? "chosen" : ""}
+                  key={i.kind + "/" + i.name}
+                  onClick={() => setName(i.kind + "/" + i.name)}
+                >
+                  <Icon />
+                  <span class="cut">
+                    {workspace && i.kind !== "file" ? "Archived · " : ""}
+                    {i.name}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+          <div class="sectionheader">
+            <strong class="cut">{current.name}</strong>
+            <span class="grow" />
+            <button class="time" onClick={() => seek(current.revision)}>
+              Revision #{current.revision}
+            </button>
+          </div>
+          {loaded?.source && (
+            <div class="muted small usage">
+              {loaded.source === "agent" ? "Agent-authored" : loaded.source}
+              {current.kind === "file" &&
+                (current.name.startsWith("software/")
+                  ? " · Reusable software"
+                  : " · Campaign file")}
+            </div>
+          )}
+          <pre class={"noteText " + (!workspace ? "prose" : "")}>
+            {!loaded
+              ? "Loading…"
+              : current.kind === "file"
+                ? (loaded.value?.text ??
+                  (loaded.value?.base64
+                    ? "Binary file"
+                    : "Outside preview limit") +
+                    " · " +
+                    loaded.value?.size +
+                    " bytes")
+                : current.kind === "script"
+                  ? loaded.value.code
+                  : pretty(loaded.value)}
+          </pre>
+        </>
       )}
-      {loaded?.source && !loaded.runs && (
-        <div class="muted small">{loaded.source}</div>
-      )}
-      <pre class={"noteText " + (!procedures ? "prose" : "")}>
-        {loaded
-          ? current.kind === "script"
-            ? (loaded.value as { code: string }).code
-            : pretty(loaded.value)
-          : "Loading…"}
-      </pre>
     </div>
   );
 }
@@ -705,7 +774,7 @@ function Records({ path, session, notify, seek, replay, data }: Props) {
 const tabs = [
   ["Activity", Activity],
   ["Notes", Notebook],
-  ["Procedures", Code2],
+  ["Workspace", Code2],
   ["History", History],
 ] as const;
 export function Inspector(props: Props) {
@@ -729,7 +798,7 @@ export function Inspector(props: Props) {
       ) : tab === "History" ? (
         <Records {...props} />
       ) : (
-        <Library {...props} key={tab} procedures={tab === "Procedures"} />
+        <Library {...props} key={tab} workspace={tab === "Workspace"} />
       )}
     </section>
   );

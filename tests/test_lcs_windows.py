@@ -11,9 +11,9 @@ import pytest
 
 from lcs_harness import lcs
 from lcs_harness.agent import Agent
+from lcs_harness.batch import PlayRequest
 from lcs_harness.campaign import Registry
 from lcs_harness.config import Experiment, NewCampaign, Settings
-from lcs_harness.procedures import Procedure, Step, compile_steps
 from lcs_harness.screen import GameExited, expand_keys
 from lcs_harness.session import Session
 from lcs_harness.store import Store
@@ -57,7 +57,7 @@ async def test_create_reattach_save_and_reload(short_path: Path):
         assert isinstance(session.terminal, WindowsTerminal) and session.terminal.reattached
         # Some runs of 4.12.68 exit on founder acceptance. Exercise exactly the
         # agent's bounded startup recovery and require a real native save below.
-        accept = compile_steps(Procedure(steps=[Step(keys=["Space"], guard=lcs.FOUNDER)]))
+        accept = PlayRequest(keys=["Space"], guard=lcs.FOUNDER)
         for attempt in range(3):
             if attempt:
                 for k in expand_keys(["Space", "Trial"]):
@@ -139,18 +139,15 @@ async def test_existing_checkpoint_and_ambiguous_menu(short_path: Path, monkeypa
                     "checks": [{"at": 2, "expect": "Active Liberals"}],
                     "inspect": [2],
                     "after": "TAB - Next Squad",
-                    "save_as": "roster",
                 },
             )
             assert visit["sent"] == 4 and "Active Liberals" in visit["inspected"][0]["screen"]
             assert lcs.at_base(child.game.screen)
             before = child.store.last_id
-            rehearsal = await player.dispatch(
-                "procedure", {"action": "test", "at": visit["start_screen"], "name": "roster"}
-            )
-            assert rehearsal["matched_keys"] == 4 and rehearsal["sent"] == 0 and child.store.last_id == before
-            repeat = await player.dispatch("procedure", {"action": "run", "name": "roster"})
-            assert repeat["inspected"] == rehearsal["inspected"] == visit["inspected"]
+            historical = await player.dispatch("observe", {"at": visit["start_screen"]})
+            assert "TAB - Next Squad" in historical["final"] and child.store.last_id == before
+            repeat = await player.dispatch("play", {"keys": ["R", "1", "Enter", "Enter"], "inspect": [2]})
+            assert repeat["inspected"] == visit["inspected"]
             assert lcs.at_base(child.game.screen)
             await child.manual_keys(["s"])
             assert child.game.screen.cursor and "slogan?" in child.game.screen.text

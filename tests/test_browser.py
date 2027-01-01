@@ -16,6 +16,7 @@ from lcs_harness.screen import GameExited, Screen
 from lcs_harness.session import Session
 from lcs_harness.store import encode
 from lcs_harness.web import create_app
+from lcs_harness.workspace import Shell
 
 
 class Menu:
@@ -77,22 +78,16 @@ async def test_browser_workflow(settings: Settings, monkeypatch):
                                     "index": 1,
                                     "id": "second",
                                     "function": {
-                                        "name": "procedure",
-                                        "arguments": encode(
-                                            {
-                                                "action": "save",
-                                                "name": "survey",
-                                                "steps": [{"keys": ["AB"], "inspect": [1], "capture": {"first": 2}}],
-                                            }
-                                        ),
+                                        "name": "play",
+                                        "arguments": encode({"keys": ["AB"], "inspect": [1]}),
                                     },
                                 },
                                 {
                                     "index": 2,
                                     "id": "third",
                                     "function": {
-                                        "name": "procedure",
-                                        "arguments": encode({"action": "run", "name": "survey"}),
+                                        "name": "shell",
+                                        "arguments": encode({"command": "python software/report.py"}),
                                     },
                                 },
                             ],
@@ -103,6 +98,20 @@ async def test_browser_workflow(settings: Settings, monkeypatch):
         )
         return output.result(messages)
 
+    async def command(self, game, stop):
+        game.store.put("file", "software/report.py", {"size": 15, "text": "print('roster')"})
+        event = {
+            "line": self.command,
+            "sent": 0,
+            "output": "roster output",
+            "peak_bytes": 16 * 1024**2,
+            "exit_code": 0,
+            "seconds": 1,
+        }
+        game.store.record("execution", event)
+        return event
+
+    monkeypatch.setattr(Shell, "invoke", command)
     monkeypatch.setattr(Session, "connect", connect)
     monkeypatch.setattr(Inference, "models", models)
     monkeypatch.setattr(Inference, "generate", generate)
@@ -140,20 +149,18 @@ async def test_browser_workflow(settings: Settings, monkeypatch):
                 await expect(button("Resume")).to_be_visible()
                 await button("Notes").click()
                 await expect(page.locator(".noteText")).to_contain_text("Log the new menu")
-                await button("Procedures").click()
-                await expect(page.locator(".usage")).to_contain_text("Agent-authored")
-                await expect(page.locator(".usage button")).to_contain_text("Finished · 2 keys")
-                await expect(page.locator(".usage button")).to_contain_text("1 inspection · 1 capture")
-                await page.locator(".usage button").click()
+                await button("Workspace").click()
+                await expect(page.locator(".noteText")).to_contain_text("print('roster')")
+                await expect(page.locator(".itemlist")).to_contain_text("software/report.py")
+                await page.locator(".usage .shellRun summary").click()
+                await expect(page.locator(".usage .shellRun")).to_contain_text("roster output")
+                await expect(page.locator(".usage .shellRun")).to_contain_text("16.0 MiB")
+                await page.locator(".usage .shellRun button").first.click()
                 await expect(button("Back to live")).to_be_visible()
                 await expect(page.locator(".gridtext")).to_contain_text("Last key B")
-                await page.locator(".usage .reports summary").click()
-                await expect(page.locator(".usage .reports pre").first).to_contain_text("Last key A")
-                await expect(page.locator(".usage .reports pre").last).to_contain_text("Last key B")
-                await page.locator(".library button.time").click()
-                await expect(page.locator(".usage")).to_contain_text("No runs of this revision")
+                await page.locator(".library .sectionheader button.time").click()
+                await expect(page.locator(".usage").first).to_contain_text("No recent commands")
                 await button("Back to live").click()
-                await expect(page.locator(".usage button")).to_contain_text("Finished · 2 keys")
                 await button("Activity").click()
                 await page.get_by_label("Message agent").fill("Test message")
                 await button("Send message").click()
@@ -181,7 +188,7 @@ async def test_browser_workflow(settings: Settings, monkeypatch):
                 await button("Previous").click()
                 await expect(page.locator(".selected-event > summary")).to_contain_text("Memory")
                 await page.set_viewport_size({"width": 350, "height": 680})
-                await page.get_by_label("Replay step").select_option("procedure")
+                await page.get_by_label("Replay step").select_option("execution")
                 assert await page.evaluate("document.documentElement.scrollWidth<=window.innerWidth")
                 await button("Back to live").click()
                 await expect(page.locator(".gridtext")).to_contain_text("Last key c")

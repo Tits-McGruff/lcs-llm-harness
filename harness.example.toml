@@ -3,6 +3,19 @@
 game_dir = '../example-game'
 data_dir = 'var'
 
+# Set host to 0.0.0.0 for access over trusted LAN or VPN interfaces.
+[dashboard]
+host = "127.0.0.1"
+port = 8765
+
+# The default calls docker on PATH. For a dedicated WSL2 Docker Engine,
+# uncomment the distribution name and change it to match your installation.
+[workspace]
+# wsl_distribution = "LCS-Docker"
+memory_mib = 512
+cpus = 1
+timeout = 45
+
 # Override a built-in profile or add a new table. These settings are operator-only.
 [profiles."llama.cpp"]
 base_url = "http://127.0.0.1:8080/v1"

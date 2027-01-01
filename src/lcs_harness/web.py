@@ -73,7 +73,7 @@ async def updates(c: Campaign) -> AsyncGenerator[str]:
             if events:
                 packet["events"] = events[::-1]
                 seq = events[-1]["id"]
-                if any(e["kind"] in ("document", "note", "procedure", "script", "record") for e in events):
+                if any(e["kind"] in ("document", "note", "file", "procedure", "script", "record") for e in events):
                     packet["items"] = c.store.items(seq, values=False)
                 for event in events:
                     if event["kind"] in ("screen", "assistant"):
@@ -226,7 +226,7 @@ def create_app(settings: Settings, token: str) -> FastAPI:
     @app.get("/api/campaigns/{ident}/item")
     async def item(
         ident: str,
-        kind: Literal["note", "document", "procedure", "script", "record"],
+        kind: Literal["note", "document", "file", "procedure", "script", "record"],
         name: str,
         at: Annotated[int | None, Query(ge=0, le=2**63 - 1)] = None,
     ):
@@ -236,9 +236,6 @@ def create_app(settings: Settings, token: str) -> FastAPI:
         if not revision or revision["body"]["value"] is None:
             return {"value": None}
         data = {"value": revision["body"]["value"], "source": revision["body"]["source"]}
-        if kind == "procedure":
-            data["source"] = revision["body"]["source"]
-            data["runs"] = store.recent_runs(name, revision["id"], end)
         return data
 
     @app.get("/api/campaigns/{ident}/export")

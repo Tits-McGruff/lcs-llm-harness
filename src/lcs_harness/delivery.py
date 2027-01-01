@@ -119,7 +119,7 @@ class Delivery:
     def state(self) -> Data:
         return {"through": self.through, "pages": self.pages}
 
-    def pack(self, store: Store, field: str, model: str, available: int) -> list[Data]:
+    def pack(self, store: Store, field: str, model: str, available: int, *, live: str = "") -> list[Data]:
         """Prefer a whole tool round. Fall back to ordered pages, never implicit truncation."""
         waiting = open_mail(store)
         if not waiting:
@@ -128,25 +128,37 @@ class Delivery:
             full = replay_round(store, [e for e, _ in waiting], field, model)
             if full and len(encode(full).encode()) <= available:
                 return full
+        # A large historical report must not hide the result of the latest action
+        # on every subsequent turn. Reserve space for older pages to advance too.
+        cursor = watermark(store)["through"]
+        fresh = [item for item in waiting if item[0]["id"] > cursor]
+        older = [item for item in waiting if item[0]["id"] <= cursor]
         lines = []
-        for event, offset in waiting:
+        reserve = min(available // 3, 800) if older and fresh and available >= 300 else 0
+        for event, offset in [*reversed(fresh), *older]:
             ident = str(event["id"])
             body = event["body"]
             content = receipt(event)
-            heading = f"#{ident} {body.get('name', event['kind'])} offset {offset}/{len(content)}\n"
-            if event["kind"] == "result" and not offset:
-                heading += f"Already attempted {body.get('args', '')[:100]}\n"
-            room = available - len(heading.encode()) - 32
-            if room < 24:
+            final = (body.get("output") or {}).get("final")
+            full = len(content)
+            if final and live.endswith(final) and content.endswith("\n" + final):
+                content = content[: -len(final) - 1]
+                if offset >= len(content):
+                    continue
+            heading = f"#{ident} {body.get('name', event['kind'])} offset {offset}/{full}\n"
+            room = available - (reserve if event["id"] > cursor else 0) - len(heading.encode()) - 24
+            if room < 8:
                 self.pages[ident] = offset
                 continue
+            if room > 350 and event["kind"] == "result" and not offset:
+                attempt = f"Already attempted {body.get('args', '')[:60]}\n"
+                heading += attempt
+                room -= len(attempt.encode())
             segment = content[offset:].encode()[:room].decode(errors="ignore")
             lines.append(heading + segment)
             available -= len(lines[-1].encode()) + 2
             if offset + len(segment) < len(content):
                 self.pages[ident] = offset + len(segment)
         if self.pages:
-            lines.append(
-                f"More evidence queued ({len(self.pages)}). Next pages follow automatically. Do not repeat actions."
-            )
+            lines.append("More evidence queued. Do not repeat actions.")
         return [{"role": "user", "content": "\n\n".join(lines)}]

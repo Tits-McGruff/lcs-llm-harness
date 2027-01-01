@@ -219,57 +219,11 @@ async def test_loop_pauses_after_warning_and_reset(session: Session):
     ]
 
 
-async def test_procedure_authored_across_turns_can_act_without_extra_inference(session: Session):
-    save = {"action": "save", "name": "select", "steps": [{"keys": ["{letter}"], "capture": {"first": 2, "last": 2}}]}
-    run = {"action": "run", "name": "select", "rows": [{"letter": "a"}, {"letter": "b"}]}
-    agent, requests = build(
-        session, action(call("procedure", encode(save))), action(call("procedure", encode(run))), turns=2
-    )
-    await agent.run()
-    assert len(requests) == 2 and session.store.stats["procedures"] == 1
-    assert session.store.stats["procedure_finishes"] == 1 and session.store.stats["procedure_keys"] == 2
-    assert session.store.stats["keys"] == 2
-    assert (session.store.latest("result") or {})["body"]["output"]["captures"][1]["lines"] == ["key=b"]
-
-
-async def test_save_a_play_batch_and_reuse_it_without_retyping_steps(session: Session):
-    batch = {
-        "keys": ["a", "b"],
-        "guard": "Roster",
-        "checks": [{"at": 1, "expect": "key=a"}],
-        "inspect": [1],
-        "after": "key=b",
-    }
-    agent, requests = build(
-        session,
-        action(call("play", encode({**batch, "save_as": "survey"}))),
-        action(call("procedure", '{"action":"run","name":"survey"}')),
-        turns=2,
-    )
-    await agent.run()
-    assert session.store.item("procedure", "survey") == {"steps": [batch]}
-    assert "repeat_with_procedure" in requests[1]["messages"][-1]["content"]
-    assert session.store.stats["procedure_writes"] == session.store.stats["procedure_finishes"] == 1
-    assert session.store.stats["procedure_keys"] == 2 and session.store.stats["keys"] == 4
-    assert all(
-        "key=a" in event["body"]["output"]["inspected"][0]["screen"] for event in session.store.events(kind="result")
-    )
-
-
-async def test_only_keep_complete_play_batches_and_check_new_names_before_input(session: Session):
+async def test_play_only_accepts_direct_batch_arguments(session: Session):
     agent = Agent(session, PROFILE)
-    trial = {"keys": ["a", "b"], "save_as": "test"}
-    failed = await agent.dispatch("play", {**trial, "after": "missing"})
-    assert failed["sent"] == 2 and "interrupted" in failed and not session.store.items()
-    await agent.dispatch("play", trial)
-    before = session.store.last_id
-    for name in ("test", "", " leading "):
-        with pytest.raises(ValueError):
-            await agent.dispatch("play", {**trial, "save_as": name})
     with pytest.raises(ValueError):
-        await agent.dispatch("procedure", {"action": "save", "name": "recursive", "steps": [trial]})
-    assert session.store.last_id == before
-    assert session.store.stats["procedure_writes"] == 1
+        await agent.dispatch("play", {"keys": ["a"], "name": "test"})
+    assert session.store.stats["keys"] == 0
 
 
 def test_sampling_and_reasoning_parameters():

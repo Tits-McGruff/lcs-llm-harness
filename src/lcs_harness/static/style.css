@@ -915,7 +915,8 @@ kbd {
   margin-top: 6px;
 }
 .tool .entryhead,
-.procedure .entryhead {
+.file .entryhead,
+.execution .entryhead {
   color: var(--blue);
 }
 .tool b {
@@ -1037,24 +1038,54 @@ kbd {
 .usage {
   margin: 0 15px 10px;
 }
-.usage button {
-  width: 100%;
-  height: auto;
-  padding: 7px 2px;
-  text-align: left;
+.shellRun {
+  border: 1px solid var(--line);
+  padding: 10px 12px;
+  border-radius: 8px;
+  margin: 5px 0;
+  background: var(--field);
   font-size: 13px;
-  white-space: normal;
-  overflow-wrap: anywhere;
+  min-width: 0;
 }
-.usage button svg {
-  flex-shrink: 0;
+.shellRun summary {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  cursor: pointer;
+}
+.shellRun summary > :first-child {
   color: var(--mint);
+  flex-shrink: 0;
 }
-.usage small {
-  display: block;
-  color: var(--muted);
-  margin-top: 3px;
-  font-size: 12px;
+.shellRun summary .cut {
+  flex: 1;
+}
+.shellRun summary svg {
+  width: 15px;
+  flex-shrink: 0;
+}
+.shellRun[open] summary {
+  margin-bottom: 10px;
+}
+.shellRun[open] summary svg {
+  transform: rotate(180deg);
+}
+.shellRun pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 38vh;
+  overflow: auto;
+  margin: 10px 0;
+}
+.shellRun .commandLine {
+  color: var(--mint);
+  max-height: 12vh;
+}
+.shellRun .inline {
+  flex-wrap: wrap;
+}
+.noteText {
+  overflow-wrap: anywhere;
 }
 .noteText {
   margin: 0 15px 15px;

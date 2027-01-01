@@ -147,3 +147,56 @@ async def test_native_context_and_identity_must_match(settings: Settings, simula
         assert not simulate
     finally:
         await reg.close()
+
+
+async def test_resume_waits_for_study_worker_and_preserves_operator_pause(settings: Settings, simulate):
+    r = Registry(settings)
+    root = settings.data_dir / "pause"
+    study = plan()
+    try:
+        t = Trial(r, root, study, "001-A", 1, study.arms[0])
+        await t.c.control("manual")
+        assert t.c.status == "manual" and not t.permit.is_set()
+        assert await t.play() == {"state": "operator"} and not simulate
+    finally:
+        await r.close()
+    r = Registry(settings)
+    try:
+        t = Trial(r, root, study, "001-A", 1, study.arms[0])
+        assert (await t.play())["state"] == "operator"
+        await t.c.control("resume")
+        assert t.permit.is_set() and t.c.task is None
+        assert (await t.play())["state"] == "done"
+        assert len(simulate) == 3
+    finally:
+        await r.close()
+
+
+async def test_study_closes_with_a_dashboard_stream_still_open(settings: Settings):
+    import socket
+
+    import httpx
+
+    from lcs_harness.cli import access_token
+    from scripts.study import dashboard
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    import contextlib
+
+    async with contextlib.AsyncExitStack() as stack:
+        client = await stack.enter_async_context(
+            httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", trust_env=False)
+        )
+        async with asyncio.timeout(12), dashboard(settings, port) as registry:
+            study = plan()
+            trial = Trial(registry, settings.data_dir / "stream", study, "001-A", 1, study.arms[0])
+            path = f"/api/campaigns/{trial.c.id}/live"
+            response = await stack.enter_async_context(
+                client.stream("GET", path, headers={"Authorization": "Bearer " + access_token(settings)})
+            )
+            assert response.status_code == 200
+            lines = response.aiter_lines()
+            assert "state" in await anext(lines)
+        assert not registry.active

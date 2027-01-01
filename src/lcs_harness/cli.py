@@ -7,6 +7,7 @@ import os
 import secrets
 import socket
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import webbrowser
@@ -17,7 +18,7 @@ import httpx
 import uvicorn
 from filelock import FileLock, Timeout
 
-from . import lcs
+from . import docker, lcs
 from .campaign import Registry
 from .config import Experiment, NewCampaign, Settings
 from .inference import Inference
@@ -55,11 +56,18 @@ def serve(settings: Settings, args: argparse.Namespace) -> None:
     if not (STATIC / "app.js").is_file():
         raise ValueError("Dashboard missing. Run Start.cmd or npm run build in web first.")
     settings.data_dir.mkdir(parents=True, exist_ok=True)
-    addresses = ["127.0.0.1"]
-    if args.lan:
-        addresses.append(private_address(args.lan))
+    host = str(ipaddress.IPv4Address(args.host or settings.dashboard.host))
+    args.port = settings.dashboard.port if args.port is None else args.port
+    if not 1 <= args.port <= 65535:
+        raise ValueError("Dashboard port must be between 1 and 65535")
+    addresses = [host]
+    if args.lan and host != "0.0.0.0":
+        lan_host = private_address(args.lan)
+        if lan_host not in addresses:
+            addresses.append(lan_host)
     token = access_token(settings)
-    address = f"http://127.0.0.1:{args.port}"
+    browser_host = "127.0.0.1" if host == "0.0.0.0" else host
+    address = f"http://{browser_host}:{args.port}"
     link = address + "/#token=" + token
     with ExitStack() as stack:
         try:
@@ -86,9 +94,10 @@ def serve(settings: Settings, args: argparse.Namespace) -> None:
             listener.listen()
             sockets.append(listener)
         print(f"LCS Agent Lab   {address}\nAccess code    {token}\nData           {settings.data_dir}", flush=True)
-        if args.lan:
+        if addresses != ["127.0.0.1"]:
             print(
-                f"Phone          http://{addresses[1]}:{args.port}\nUse the code above. HTTP is unencrypted. Use only a trusted network or private VPN.",
+                f"Listening      {', '.join(addresses)}:{args.port}\n"
+                "Use the access code. HTTP is unencrypted. Use only a trusted network or private VPN.",
                 flush=True,
             )
         print("Press Ctrl+C to stop the dashboard. Use Stop in the dashboard to close a game.", flush=True)
@@ -152,6 +161,16 @@ async def doctor(settings: Settings, args: argparse.Namespace) -> int:
             print("Select an available model in campaign settings.")
     except Exception as exc:
         problems.append(f"Inference discovery: {type(exc).__name__} {exc}")
+    try:
+        print(
+            "Workspace     ",
+            docker.image(),
+            await docker.inspect(settings.workspace),
+            settings.workspace.memory_mib,
+            "MiB",
+        )
+    except (OSError, ValueError) as exc:
+        problems.append(f"Docker workspace unavailable: {exc}")
     for problem in problems:
         print("Check         ", problem)
     return int(bool(problems))
@@ -175,7 +194,7 @@ def run_spec(settings: Settings, args: argparse.Namespace) -> NewCampaign | None
             raise ValueError("Use --resume with --turns or --save-at-base only. Set other options on a new campaign.")
         return None
     if bool(args.inherit_from) != bool(args.inherit):
-        raise ValueError("Use --inherit-from ID together with --inherit knowledge, procedures, learned, notes or both.")
+        raise ValueError("Use --inherit-from ID together with --inherit knowledge, software, learned, notes or both.")
     profile = settings.profile(overrides.get("profile", "llama.cpp"))
     config = Experiment.model_validate(
         {
@@ -195,7 +214,7 @@ def run_spec(settings: Settings, args: argparse.Namespace) -> NewCampaign | None
         inherit_from=args.inherit_from,
         inherit_knowledge=args.inherit in {"knowledge", "learned"},
         inherit_notes=args.inherit in {"notes", "both"},
-        inherit_procedures=args.inherit in {"procedures", "both", "learned"},
+        inherit_software=args.inherit in {"software", "both", "learned"},
     )
 
 
@@ -232,9 +251,11 @@ def parser() -> argparse.ArgumentParser:
     cli.add_argument("--config", type=Path, default=Path("harness.local.toml"))
     commands = cli.add_subparsers(dest="command", required=True)
     server = commands.add_parser("serve", help="Open the local dashboard")
-    server.add_argument("--port", type=int, default=8765)
+    server.add_argument("--host", help="Override the dashboard IPv4 listening address")
+    server.add_argument("--port", type=int, help="Override the dashboard port")
     server.add_argument("--lan", nargs="?", const="auto", metavar="IP", help="Also bind a private IPv4 interface")
     server.add_argument("--open", action="store_true", help="Open the desktop browser")
+    commands.add_parser("workspace", help="Build the offline Python image for the local Docker Engine")
     check = commands.add_parser("doctor", help="Check files, local model discovery and storage")
     check.add_argument("--game", action="store_true", help="Launch a disposable game and test the keyboard")
     check.add_argument("--models", action="store_true")
@@ -245,7 +266,7 @@ def parser() -> argparse.ArgumentParser:
     run.add_argument("--checkpoint-at", type=int, help="Use an archived checkpoint event in the source campaign")
     run.add_argument("--checkpoint-from", metavar="ID", help="Start an independent run on a stopped campaign's save")
     run.add_argument("--inherit-from", metavar="ID", help="Copy part of another campaign's library")
-    run.add_argument("--inherit", choices=("notes", "procedures", "both", "knowledge", "learned"))
+    run.add_argument("--inherit", choices=("notes", "software", "both", "knowledge", "learned"))
     run.add_argument("--name")
     run.add_argument("--model")
     run.add_argument("--profile")
@@ -275,6 +296,9 @@ def main() -> int:
         settings = Settings.load(args.config.resolve())
         if args.command == "serve":
             serve(settings, args)
+        elif args.command == "workspace":
+            docker.build(settings.workspace)
+            print("Workspace", docker.image(), asyncio.run(docker.inspect(settings.workspace)))
         elif args.command == "doctor":
             return asyncio.run(doctor(settings, args))
         elif args.command == "run":
@@ -284,7 +308,7 @@ def main() -> int:
                 print(row["id"], row["status"], row["config"]["name"], row["config"]["model"])
     except KeyboardInterrupt:
         return 130
-    except (ValueError, KeyError, OSError, RuntimeError, httpx.HTTPError) as exc:
+    except (ValueError, KeyError, OSError, RuntimeError, subprocess.SubprocessError, httpx.HTTPError) as exc:
         print(str(exc), file=sys.stderr)
         return 1
     return 0

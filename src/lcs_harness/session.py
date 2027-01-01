@@ -8,14 +8,16 @@ from collections import deque
 from collections.abc import Callable
 
 from . import checkpoints, lcs, progress
-from .procedures import Instruction, execute
+from .batch import MAX_KEYS, PlayRequest
+from .config import Workspace
 from .screen import GameExited, Screen, Terminal
 from .store import Data, Store
 from .windows import WindowsTerminal
 
 
 class Session:
-    def __init__(self, store: Store):
+    def __init__(self, store: Store, workspace: Workspace | None = None):
+        self.workspace = workspace or Workspace()
         self.store = store
         self.directory = store.directory / "game"
         self.terminal: Terminal | None = None
@@ -97,7 +99,7 @@ class Session:
                             "checkpoint": checkpoint["id"] if checkpoint else None,
                             "rolled_back": rolled,
                         },
-                        state={"armed": {}},
+                        state={"triggers": {}},
                     )
         except BaseException:
             await self.detach()
@@ -151,15 +153,16 @@ class Session:
             return frame
 
     async def batch(
-        self, instructions: list[Instruction], stopped: Callable[[], bool], procedure: str | None = None
+        self, request: PlayRequest, stopped: Callable[[], bool], *, limit: int = MAX_KEYS, command: int | None = None
     ) -> Data:
+        keys = request.expand(limit)
         start = self.frame_id
         self.current_batch = self.store.record(
-            "batch", {"procedure": procedure, "steps": [i.spec.model_dump(exclude_defaults=True) for i in instructions]}
+            "batch", {"command": command, **request.model_dump(exclude_defaults=True)}
         )
         try:
-            result = await execute(
-                instructions,
+            result = await request.execute(
+                keys,
                 self.screen,
                 lambda key: self.press(key, "agent"),
                 stopped,

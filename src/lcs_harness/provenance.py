@@ -8,6 +8,7 @@ from importlib.metadata import version
 from pathlib import Path
 from typing import Any
 
+from . import docker
 from .config import Experiment, Profile
 from .context import reasoning_field, system_text
 from .inference import parameters
@@ -21,6 +22,7 @@ def build() -> Data:
     root = source.parents[1]
     result: Data = {
         "version": version("lcs-llm-harness"),
+        "workspace_image": docker.image(),
         "source_sha256": digest(
             [(p.name, hashlib.sha256(p.read_bytes()).hexdigest()) for p in sorted(source.glob("*.py"))]
         ),
@@ -70,5 +72,5 @@ def manifest(config: Experiment, profile: Profile) -> Data:
         "request_parameters": public_settings(request),
         "reasoning_field": reasoning_field(config, profile),
         "requested_context": config.context,
-        "libraries": {name: version(name) for name in ("openai", "pydantic", "pydantic-monty")},
+        "libraries": {name: version(name) for name in ("openai", "pydantic")},
     }

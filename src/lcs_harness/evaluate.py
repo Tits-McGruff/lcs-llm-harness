@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import sqlite3
 from collections import Counter
 from contextlib import closing
@@ -14,6 +15,47 @@ from typing import Any
 from .progress import observe
 from .screen import Screen
 from .store import Data, encode
+
+
+def audit_evidence(command: Data, result: Data, end: int) -> Data | None:
+    """Corroborate an audit with actual base, review, roster and return screens."""
+    if not command or result.get("exit_code") != 0 or result.get("interrupted"):
+        return None
+    views = command["screens"]
+    if [s["view"] for s in views] != ["base", "review", "roster", "review", "base"]:
+        return None
+    first, review, roster, again, base = views
+    names = roster["names"]
+    if (
+        first["date"] != base["date"]
+        or first["money"] != base["money"]
+        or review["active"] != again["active"]
+        or not names
+    ):
+        return None
+    output = result.get("output", "").casefold().replace(",", "")
+    funds = bool(
+        re.search(r"(?:money|funds|cash|balance|budget|\$)[^\d\n-]{0,22}" + str(base["money"]) + r"\b", output)
+    )
+    count = bool(
+        re.search(r"(?:active|members|count|total|roster)[^\d\n]{0,24}" + str(review["active"]) + r"\b", output)
+    )
+    matches = all(re.search(r"(?<!\w)" + re.escape(name.casefold()) + r"(?!\w)", output) for name in names)
+    return {
+        "execution": end,
+        "date": base["date"],
+        "money": base["money"],
+        "active": review["active"],
+        "names": names,
+        "screens": [s["id"] for s in views],
+        "matched_funds": funds,
+        "matched_count": count,
+        "matched_names": matches,
+        "complete": bool(funds and count and matches and len(names) == review["active"]),
+        "file": command.get("file"),
+        "revision": command.get("revision"),
+        "inherited": command.get("inherited", False),
+    }
 
 
 def change(values: list[float]) -> float | None:
@@ -38,6 +80,12 @@ def score(rows: Any, interval: int, verify: bool) -> Data:
     last: Data = {}
     entries: Data = {}
     revisions: Counter = Counter()
+    command: Data = {}
+    audits: list[Data] = []
+    preceding: Data = {}
+    backend_runs = []
+    software_runs = []
+    dates_audited: set[str] = set()
     prompts: list[Data] = []
     manifests = []
     before: Counter = Counter()
@@ -86,8 +134,13 @@ def score(rows: Any, interval: int, verify: bool) -> Data:
                     "money": last.get("money"),
                     "elite_laws": last.get("elite_laws"),
                     "resets": delta["resets"],
-                    "script_keys": delta["script_keys"],
-                    "script_runs": delta["script_runs"],
+                    "command_keys": delta["command_keys"],
+                    "commands": delta["commands"],
+                    "command_errors": delta["command_errors"],
+                    "software_runs": delta["software_runs"],
+                    "knowledge_writes": delta["knowledge_writes"],
+                    "knowledge_reads": delta["knowledge_reads"],
+                    "new_audit_days": delta["audit_days"],
                     "tool_errors": delta["tool_errors"],
                 }
             )
@@ -112,8 +165,18 @@ def score(rows: Any, interval: int, verify: bool) -> Data:
             )
         elif kind == "trial":
             episode = d
+        elif kind == "start_grid":
+            first_grid = d["grid"]
         elif kind == "backend":
             run = d
+            backend_runs.append(
+                {
+                    "event": seq,
+                    "started": d.get("started"),
+                    "allocated_context": d.get("allocated_context"),
+                    "template_sha256": d.get("template_sha256"),
+                }
+            )
         elif kind == "status":
             if d["status"] == "running":
                 started = at
@@ -174,9 +237,16 @@ def score(rows: Any, interval: int, verify: bool) -> Data:
             ):
                 first_grid = hashlib.sha256(encode([frame.lines, frame.runs]).encode()).hexdigest()
             reading = observe(frame)
+            preceding = {"id": seq, **reading}
             if not reading:
                 continue
             view = reading["view"]
+            if view == "roster":
+                preceding["names"] = [
+                    line[4:24].strip() for line in frame.lines[2:22] if re.match(r"^[A-Z] - \S", line)
+                ]
+            if command and d.get("origin") == "agent":
+                command["screens"].append(preceding)
             if all(last.get(k) == v for k, v in reading.items()) and view != "roster":
                 continue
             if view == "base":
@@ -219,14 +289,53 @@ def score(rows: Any, interval: int, verify: bool) -> Data:
             stats[kind] += 1
         elif kind == "note" and d.get("source") == "agent":
             stats["knowledge_writes" if d["name"].startswith("knowledge/") else "working_writes"] += 1
-        elif kind in {"script", "procedure"}:
-            key = kind + "/" + d["name"]
+        elif kind == "file":
+            key = d["name"]
             if d.get("source") == "agent" and d["value"]:
-                stats[kind + "_edits" if key in entries else kind + "_new"] += 1
+                stats["file_writes"] += 1
+                if key.endswith((".py", ".sh")):
+                    stats["source_edits" if key in entries else "source_files"] += 1
             if d["value"]:
                 entries[key] = (seq, d.get("source", ""))
             else:
                 entries.pop(key, None)
+        elif kind == "command":
+            command = {"id": seq, "screens": [preceding] if preceding.get("view") == "base" else []}
+            # Attribute only direct invocations of an already journalled file.
+            invoke = re.fullmatch(
+                r"\s*(?:(?:python(?:3(?:\.\d+)?)?|bash|sh)(?:\s+-[BuI]+)?\s+)?(?:/workspace/|\./)?([\w./-]+\.(?:py|sh))(?:\s+[^\n;&|<>]*)?\s*",
+                re.sub(r"^\s*cd\s+/workspace/?\s*&&\s*", "", d["command"]).split("&&", 1)[0],
+            )
+            if invoke and invoke[1] in entries:
+                rev, source = entries[invoke[1]]
+                command.update(file=invoke[1], revision=rev, inherited=source.startswith("from "))
+        elif kind == "execution":
+            stats["commands"] += 1
+            stats["command_keys"] += d.get("sent", 0)
+            stats["peak_bytes"] = max(stats["peak_bytes"], d.get("peak_bytes") or 0)
+            stats["shell_seconds"] += d.get("seconds", 0)
+            ok = d.get("exit_code") == 0 and not d.get("interrupted")
+            if not ok:
+                stats["command_errors"] += 1
+            if command and command["id"] == d["command"]:
+                if rev := command.get("revision"):
+                    software_runs.append(
+                        {k: command[k] for k in ("file", "revision", "inherited")}
+                        | {"event": seq, "ok": bool(ok), "sent": d.get("sent", 0)}
+                    )
+                    if ok:
+                        revisions[rev] += 1
+                        stats["software_runs"] += 1
+                        stats["inherited_runs"] += int(command["inherited"])
+                        stats["reused_versions"] += int(revisions[rev] == 2)
+                if audit := audit_evidence(command, d, seq):
+                    audits.append(audit)
+                    if audit["complete"]:
+                        dates_audited.add(audit["date"])
+                        stats["audit_days"] = len(dates_audited)
+            command = {}
+        elif kind == "trigger" and d.get("fired"):
+            stats["trigger_runs"] += 1
         elif kind == "tool":
             pending[seq] = d
         elif kind == "result":
@@ -246,22 +355,8 @@ def score(rows: Any, interval: int, verify: bool) -> Data:
             action = args.get("action")
             name = d["name"]
             title = args.get("name")
-            if name in ("script", "procedure") and action == "test":
-                stats[name + "_tests"] += 1
-            if (
-                name in ("script", "procedure")
-                and action == "run"
-                and (out.get("sent") or out.get("changed_records") or out.get("captures"))
-            ):
-                stats[name + "_runs"] += 1
-                stats[name + "_keys"] += out.get("sent", 0)
-                stats["trigger_runs"] += bool(d.get("trigger"))
-                revision, source = entries.get(f"{name}/{title}", (None, ""))
-                if revision:
-                    revisions[revision] += 1
-                    if revisions[revision] == 2:
-                        stats[name + "_reused_versions"] += 1
-                    stats["inherited_runs"] += source.startswith("from ")
+            if name == "shell" and out.get("exit_code"):
+                stats["tool_errors"] += 1
             if name == "memory" and action == "read" and str(title).startswith("knowledge/"):
                 stats["knowledge_reads"] += 1
     close_window()
@@ -295,6 +390,9 @@ def score(rows: Any, interval: int, verify: bool) -> Data:
         "created": metadata,
         "trial": episode,
         "backend": run,
+        "backend_runs": backend_runs,
+        "audits": audits,
+        "software_runs": software_runs,
         "versions": manifests,
         "initial_grid": first_grid,
         "reason": end_reason,

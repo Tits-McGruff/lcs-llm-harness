@@ -280,9 +280,12 @@ function Room({
               Campaign totals
             </span>
             <span class="small dim">
-              {session.stats.tools} tool calls ·{" "}
-              {session.stats.procedure_finishes}/{session.stats.procedures}{" "}
-              procedures completed
+              {session.stats.tools} tool calls · {session.stats.commands} shell
+              runs
+              {session.stats.peak_bytes > 0 &&
+                " · " +
+                  (session.stats.peak_bytes / 1048576).toFixed(1) +
+                  " MiB peak"}
             </span>
             <span class="grow" />
             {!replay && (

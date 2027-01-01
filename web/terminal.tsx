@@ -451,7 +451,9 @@ export function Timeline({ at, end, path, onSeek, time }: TimelineProps) {
           <option value="assistant">Turn</option>
           <option value="tool">Tool call</option>
           <option value="note">Note edit</option>
-          <option value="procedure">Procedure</option>
+          <option value="file">Workspace file</option>
+          <option value="execution">Command result</option>
+          <option value="progress">Game progress</option>
           <option value="compaction">Reset</option>
           <option value="loop">Loop</option>
           <option value="checkpoint">Save</option>

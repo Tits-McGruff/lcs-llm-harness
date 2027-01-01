@@ -48,7 +48,7 @@ def unpack(row: sqlite3.Row) -> Data:
 
 def catalog(path: Path) -> Data:
     """Read the list entry without opening an active session or migrating anything."""
-    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
         state = {
             key: json.loads(value)
             for key, value in db.execute(
@@ -56,7 +56,7 @@ def catalog(path: Path) -> Data:
             )
         }
         if "stats" in state:
-            include_procedure_stats(db, state["stats"])
+            state["stats"] = empty_stats() | state["stats"]
         return state
 
 
@@ -78,11 +78,11 @@ def empty_stats() -> Data:
         last_prompt=0,
         last_completion=0,
         last_speed=0.0,
-        procedures=0,
-        procedure_writes=0,
-        procedure_tests=0,
-        procedure_finishes=0,
-        procedure_keys=0,
+        commands=0,
+        command_errors=0,
+        command_keys=0,
+        file_writes=0,
+        peak_bytes=0,
         interruptions=0,
     )
 
@@ -101,16 +101,13 @@ def accumulate(stats: Data, kind: str, data: Data) -> None:
         stats["tools"] += 1
     elif kind == "batch":
         stats["batches"] += 1
-        stats["procedures"] += int(bool(data.get("procedure")))
-    elif kind == "procedure" and data.get("source") == "agent" and data.get("value") is not None:
-        stats["procedure_writes"] += 1
-    elif kind == "result" and data["name"] == "procedure":
-        output = data["output"]
-        if output.get("rehearsal"):
-            stats["procedure_tests"] += 1
-        elif not output.get("interrupted") and (output.get("sent") or output.get("captures")):
-            stats["procedure_finishes"] += 1
-            stats["procedure_keys"] += output.get("sent", 0)
+    elif kind == "file" and data.get("source") == "agent" and data.get("value") is not None:
+        stats["file_writes"] += 1
+    elif kind == "execution":
+        stats["commands"] += 1
+        stats["command_keys"] += data.get("sent", 0)
+        stats["command_errors"] += int(data.get("exit_code") != 0 or bool(data.get("interrupted")))
+        stats["peak_bytes"] = max(stats["peak_bytes"], data.get("peak_bytes") or 0)
     elif kind == "input":
         if data["origin"] == "agent":
             stats["keys"] += 1
@@ -127,18 +124,6 @@ def accumulate(stats: Data, kind: str, data: Data) -> None:
         stats["runtime"] += data["seconds"]
 
 
-def include_procedure_stats(db: sqlite3.Connection, stats: Data) -> None:
-    if "procedure_finishes" in stats:
-        return
-    # Old recordings counted invocations only. Derive outcomes from tool receipts without rewriting history.
-    for key in ("procedure_writes", "procedure_tests", "procedure_finishes", "procedure_keys"):
-        stats[key] = 0
-    for kind, body in db.execute(
-        "SELECT kind,body FROM events WHERE kind='procedure' OR (kind='result' AND json_extract(body,'$.name')='procedure')"
-    ):
-        accumulate(stats, kind, json.loads(body))
-
-
 class Store:
     def __init__(self, directory: Path):
         self.directory = directory
@@ -153,11 +138,7 @@ class Store:
                         "UPDATE search SET words=? WHERE rowid=?", (search_text(json.loads(event["body"])), event["id"])
                     )
                 self.db.execute("PRAGMA user_version=1")
-        self.stats = self.get("stats", empty_stats())
-        if "procedure_finishes" not in self.stats:
-            include_procedure_stats(self.db, self.stats)
-            with self.db:
-                self.db.execute("UPDATE state SET body=? WHERE name='stats'", (encode(self.stats),))
+        self.stats = empty_stats() | self.get("stats", {})
         self.last_id = self.db.execute("SELECT coalesce(max(id),0) FROM events").fetchone()[0]
 
     def get(self, key: str, default: Any = None) -> Any:
@@ -185,7 +166,7 @@ class Store:
             seq = cursor.lastrowid
             assert seq is not None
             self.db.execute("INSERT INTO search(rowid,words) VALUES(?,?)", (seq, words))
-            if kind in ("note", "procedure", "document", "script", "record"):
+            if kind in ("note", "document", "file", "record"):
                 self.db.execute(
                     "INSERT INTO revisions VALUES(?,?,?,?)", (kind, data["name"], seq, data["value"] is None)
                 )
@@ -208,16 +189,6 @@ class Store:
         if not row:
             raise ValueError(f"No event #{seq}")
         return unpack(row)
-
-    def terminal_trace(self, after: int, limit: int) -> list[Data]:
-        """Preserve lifecycle boundaries and unmatched key intents in recorded sequences."""
-        rows = self.db.execute(
-            "SELECT * FROM events WHERE id>? AND kind IN ('screen','input','process','exit','interruption') "
-            "AND (kind!='screen' OR json_extract(body,'$.transient') IS NOT 1) "
-            "ORDER BY id LIMIT ?",
-            (after, limit),
-        )
-        return [unpack(row) for row in rows]
 
     def events(
         self,
@@ -246,7 +217,7 @@ class Store:
             sql += "AND e.kind=? "
             args.append(kind)
         if activity:
-            sql += "AND e.kind NOT IN ('input','screen','batch','window','runtime','created','process','document','request','manifest','progress') "
+            sql += "AND e.kind NOT IN ('input','screen','batch','window','runtime','created','process','document','request','manifest','progress','backend','command') "
         sql += ("ORDER BY e.id ASC " if forward else "ORDER BY e.id DESC ") + "LIMIT ?"
         return [unpack(row) for row in self.db.execute(sql, [*args, limit])]
 
@@ -262,49 +233,6 @@ class Store:
     def item(self, kind: str, name: str, at: int | None = None) -> Any:
         revision = self.revision(kind, name, at)
         return revision["body"]["value"] if revision else None
-
-    def recent_runs(self, name: str, revision: int, at: int) -> list[Data]:
-        """Only live invocations of the revision visible at the playhead. A missing result stays unknown."""
-        batches = self.db.execute(
-            """
-            SELECT b.id AS batch, r.id AS result, r.body FROM events b
-            LEFT JOIN events r ON r.id=(
-                SELECT id FROM events WHERE kind='result' AND id>b.id AND id<=? ORDER BY id LIMIT 1
-            )
-            WHERE b.kind='batch' AND b.id>? AND b.id<=? AND json_extract(b.body,'$.procedure')=?
-            ORDER BY b.id DESC LIMIT 8
-            """,
-            (at, revision, at, name),
-        )
-        runs = []
-        for row in batches:
-            batch = row["batch"]
-            result = json.loads(row["body"]) if row["body"] else {}
-            # Dispatch is serial. After a crash the next result can belong to a later tool.
-            if result.get("name") != "procedure" or not revision < result.get("tool", 0) < batch:
-                runs.append({"id": batch, "state": "No result"})
-                continue
-            output = result["output"]
-            reason = output.get("interrupted") or output.get("error")
-            if output.get("exit"):
-                state = "Game exited"
-            elif reason:
-                state = "Interrupted"
-            elif output.get("sent") or output.get("captures"):
-                state = "Finished"
-            else:
-                state = "No action"
-            runs.append(
-                {
-                    "id": row["result"],
-                    "state": state,
-                    "sent": output.get("sent"),
-                    "reason": reason,
-                    "inspections": len(output.get("inspected", [])),
-                    "captures": len(output.get("captures", [])),
-                }
-            )
-        return runs
 
     def items(self, at: int | None = None, *, values: bool = True) -> list[Data]:
         # The historical projection uses the last revision *at the playhead*, including deletions.
@@ -329,7 +257,7 @@ class Store:
         ]
 
     def put(self, kind: str, name: str, value: Any, source: str = "agent") -> int:
-        if kind not in {"note", "procedure", "document", "script", "record"}:
+        if kind not in {"note", "document", "file", "record"}:
             raise ValueError("Unknown library type")
         return self.record(kind, {"name": name, "value": value, "source": source})
 

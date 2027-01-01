@@ -8,14 +8,13 @@ import pytest
 
 from lcs_harness import lcs
 from lcs_harness.agent import Agent
+from lcs_harness.batch import PlayRequest
 from lcs_harness.campaign import Registry
 from lcs_harness.config import Experiment, NewCampaign, Profile, Settings
 from lcs_harness.context import Window, system_text
 from lcs_harness.delivery import open_mail, receipt
 from lcs_harness.inference import Inference, Output
 from lcs_harness.memory import Memory, add_document
-from lcs_harness.procedures import Procedure, Step, compile_steps
-from lcs_harness.rehearsal import rehearse
 from lcs_harness.screen import Screen
 from lcs_harness.session import Session
 from lcs_harness.store import Data, Store, encode
@@ -136,8 +135,8 @@ async def test_cancel_and_truncated_completion_do_not_consume_message_or_result(
 
 def test_paged_evidence_uses_committed_offsets_not_attempts(store: Store):
     config = Experiment(name="tiny", context=4096, max_tokens=512, memory_policy="handoff")
-    body = {"captures": [{"lines": ["Ω" * 5000 + "LAST ROW"]}], "final": "same screen"}
-    event = store.record("result", {"name": "procedure", "tool": 3, "output": body})
+    body = {"output": "Ω" * 5000 + "LAST ROW", "final": "same screen"}
+    event = store.record("result", {"name": "shell", "tool": 3, "output": body})
     raw = receipt(store.event(event))
     assert "LAST ROW" in Memory(action="receipt", at=event).run(store)["text"]
     frame = Screen(80, tuple("x" * 76 for _ in range(25)))
@@ -212,7 +211,7 @@ async def test_inheritance_is_labelled_and_separate_from_scratch(settings: Setti
         parent = registry.create(NewCampaign(config=Experiment(name="a")))
         parent.store.put("note", "scratchpad", "Day 40. Nine members.")
         parent.store.put("note", "knowledge/travel", "Check the route")
-        parent.store.put("procedure", "map", {"steps": [{"keys": ["a"]}]})
+        parent.store.put("file", "software/map.py", {"text": "print(1)"})
         child = registry.create(
             NewCampaign(
                 config=Experiment(name="b", prompt_mode="neutral"), inherit_from=parent.id, inherit_knowledge=True
@@ -220,7 +219,7 @@ async def test_inheritance_is_labelled_and_separate_from_scratch(settings: Setti
         )
         assert [i["name"] for i in child.store.items()] == ["knowledge/travel"]
         assert parent.id in Memory(action="read", name="knowledge/travel").run(child.store)["source"]
-        assert "procedure" not in system_text(child.store.config)
+        assert "shell" not in system_text(child.store.config)
         assert "fictional" not in system_text(Experiment(name="r", system_prompt="Custom", prompt_mode="replace"))
         for why in ("initial", "automatic", "voluntary", "resume", "server overflow"):
             w = Window(child.store)
@@ -261,14 +260,15 @@ async def test_failed_version_validation_always_detaches(store: Store, monkeypat
     assert len(opened) == 2
 
 
-async def test_intermediate_frames_survive_and_do_not_advance_rehearsal(session: Session, monkeypatch):
+async def test_intermediate_frames_can_be_read_without_new_input(session: Session, monkeypatch):
     db = session.store
-    first = session.frame_id
     monkeypatch.setattr(session.terminal, "transitions", [(Screen(15, ("ephemeral",)), 0.02)], raising=False)
-    plan = compile_steps(Procedure(steps=[Step(keys=["abc"])]))
+    plan = PlayRequest(keys=["abc"])
     await session.batch(plan, lambda: False)
     assert len(db.events(query="ephemeral", kind="screen")) == 3
-    assert (await rehearse(db, first, plan))["matched_keys"] == 3
+    earlier = db.events(query="ephemeral", kind="screen")[0]["id"]
+    observed = await Agent(session, PROFILE).dispatch("observe", {"at": earlier})
+    assert "ephemeral" in observed["final"] and "key=c" in session.screen.text
     assert not (db.latest("screen") or {})["body"].get("transient")
 
 

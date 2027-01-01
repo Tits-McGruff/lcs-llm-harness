@@ -19,6 +19,7 @@ from .provenance import manifest
 from .screen import GameExited, expand_keys
 from .session import Session
 from .store import Data, Store, catalog, empty_stats
+from .workspace import portable
 
 
 class Campaign:
@@ -31,10 +32,12 @@ class Campaign:
         except Timeout as exc:
             raise ValueError("Another harness process controls this campaign") from exc
         self.store = Store(directory)
-        self.game = Session(self.store)
+        self.game = Session(self.store, settings.workspace)
         self.controls = asyncio.Lock()
         self.agent: Agent | None = None
         self.override: Profile | None = None
+        self.study_gate: asyncio.Event | None = None
+        self.study_stopped = False
         self.task: asyncio.Task | None = None
         self.started: float | None = None
         self.status = self.store.get("status", "ready")
@@ -103,8 +106,22 @@ class Campaign:
             self.transition("paused", str(exc)[:800])
             raise
 
-    async def control(self, action: str) -> None:
+    async def control(self, action: str, *, study: bool = False) -> None:
         async with self.controls:
+            if gate := self.study_gate:
+                if study:
+                    if not gate.is_set() or self.study_stopped:
+                        return
+                elif action in {"start", "resume"}:
+                    if self.status != "running":
+                        self.store.record("study_control", {"action": "resume"}, state={"study_hold": False})
+                        if self.status != "stopped":
+                            self.transition("paused", "Queued for study worker.")
+                        gate.set()
+                    return
+                elif action in {"stop", "discard", "manual", "pause"}:
+                    self.store.record("study_control", {"action": action}, state={"study_hold": True})
+                    gate.clear()
             if action in ("start", "resume", "manual"):
                 if action != "manual" and self.status == "running":
                     return
@@ -122,6 +139,9 @@ class Campaign:
                     self.transition("paused" if self.game.terminal else "stopped", str(exc))
                     raise
                 self.transition("stopped", "Game closed." if action == "stop" else "Forced stop requested.")
+                if not study and self.study_gate:
+                    self.study_stopped = True
+                    self.study_gate.set()
             else:
                 raise ValueError("Unknown control")
 
@@ -157,6 +177,10 @@ class Campaign:
         async with self.controls:
             if config:
                 self.settings.profile(config.profile)
+                if self.study_gate and (
+                    self.store.config.model != config.model or self.store.config.profile != config.profile
+                ):
+                    raise ValueError("The study owns its inference worker. Change the model in a new trial.")
             was_running = self.status == "running"
             if was_running:
                 await self._pause()
@@ -166,7 +190,11 @@ class Campaign:
             if message.strip():
                 self.store.record("message", {"text": message})
             if was_running and self.status != "stopped":
-                await self._launch()
+                if self.study_gate:
+                    self.transition("paused", "Updated. Queued for study worker.")
+                    self.study_gate.set()
+                else:
+                    await self._launch()
 
     def info(self) -> Data:
         stats = self.store.stats.copy()
@@ -181,7 +209,7 @@ class Campaign:
             "seq": self.store.last_id,
             "stats": stats,
             "progress": self.store.get("progress", {}),
-            "armed": self.store.get("armed", {}),
+            "triggers": self.store.get("triggers", {}),
             "phase": current.phase if current else self.status,
             "stream": current.streaming if current else delta_state(),
             "context_used": current.window.size() if current and current.window.messages else 0,
@@ -254,7 +282,7 @@ class Registry:
             save = candidates[0]
             save_name = save.name
         inherit = []
-        if spec.inherit_notes or spec.inherit_procedures or spec.inherit_knowledge:
+        if spec.inherit_notes or spec.inherit_software or spec.inherit_knowledge:
             if not spec.inherit_from:
                 raise ValueError("Choose an experiment to inherit from")
             inherit = self.get(spec.inherit_from).store.items()
@@ -289,11 +317,11 @@ class Registry:
             "manual": spec.manual,
             "documents": bool(spec.documents),
             "inherit_from": spec.inherit_from
-            if spec.inherit_notes or spec.inherit_procedures or spec.inherit_knowledge
+            if spec.inherit_notes or spec.inherit_software or spec.inherit_knowledge
             else None,
             "inherit_notes": spec.inherit_notes,
             "inherit_knowledge": spec.inherit_knowledge,
-            "inherit_procedures": spec.inherit_procedures,
+            "inherit_software": spec.inherit_software,
         }
         campaign.store.record(
             "created",
@@ -306,7 +334,7 @@ class Registry:
             if (
                 entry["kind"] == "note"
                 and (spec.inherit_notes or (spec.inherit_knowledge and entry["name"].startswith("knowledge/")))
-            ) or (entry["kind"] in {"procedure", "script"} and spec.inherit_procedures):
+            ) or (entry["kind"] == "file" and portable(entry["name"], entry["value"]) and spec.inherit_software):
                 campaign.store.put(
                     entry["kind"],
                     entry["name"],

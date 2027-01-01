@@ -60,7 +60,7 @@ export function Editor({ host, current, close, save }: EditorProps) {
   const [parent, inherit] = useState("");
   const [notes, setNotes] = useState(false);
   const [knowledge, setKnowledge] = useState(true);
-  const [procedures, setProcedures] = useState(true);
+  const [software, setSoftware] = useState(true);
   const [models, setModels] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -145,7 +145,7 @@ export function Editor({ host, current, close, save }: EditorProps) {
                     inherit_from: parent || null,
                     inherit_notes: !!parent && notes,
                     inherit_knowledge: !!parent && knowledge && !notes,
-                    inherit_procedures: !!parent && procedures,
+                    inherit_software: !!parent && software,
                   },
               !current && start,
             );
@@ -340,17 +340,18 @@ export function Editor({ host, current, close, save }: EditorProps) {
                     <label class="check">
                       <input
                         type="checkbox"
-                        checked={procedures}
-                        onChange={(e) => setProcedures(e.currentTarget.checked)}
+                        checked={software}
+                        onChange={(e) => setSoftware(e.currentTarget.checked)}
                       />
-                      Procedures and Python scripts
+                      Software files
                     </label>
                   </div>
                 )}
                 <small>
                   Learned knowledge copies only knowledge/ notes. All notes
-                  includes the previous world’s working state. These are
-                  independent copies.
+                  includes the previous world’s working state. Software copies
+                  files under software/ independently. Other files and triggers
+                  stay in the previous campaign.
                 </small>
               </div>
             </details>
