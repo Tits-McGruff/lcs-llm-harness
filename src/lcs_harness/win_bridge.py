@@ -107,11 +107,15 @@ def main(pid: int, width: int, height: int) -> None:
             while True:
                 time.sleep(0.015)
                 if pid not in console.GetConsoleProcessList():
+                    if changed:
+                        print(json.dumps({"transition": frame.as_dict(), "elapsed": stable - start}), flush=True)
                     print('{"exit":true}', flush=True)
                     return
                 current = snapshot(buffer, width, height)
                 now = time.monotonic()
                 if current != frame:
+                    if changed:
+                        print(json.dumps({"transition": frame.as_dict(), "elapsed": stable - start}), flush=True)
                     changed = True
                     frame = current
                     stable = now

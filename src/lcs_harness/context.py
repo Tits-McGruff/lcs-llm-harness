@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from collections import deque
 
-from .config import Experiment
+from .config import Experiment, Profile
+from .delivery import Delivery, reconcile, replay_round, round_messages, stamp, watermark
 from .inference import estimate_prompt
 from .memory import SCRATCH
 from .screen import Screen
@@ -19,7 +20,7 @@ For routes you will repeat, use play with save_as on the first visit. Use inspec
 On later visits call procedure with action run and the saved name. Read inherited procedures to verify them first.
 A tool interruption means remaining keys were not sent.
 Only the current window is transient. Near its limit update notes and call compact with a useful handoff.
-Do not claim success without screen evidence. Operator messages take priority over older plans."""
+Do not claim success without screen evidence. Operator messages apply once. Objective changes persist."""
 
 
 def clip(text: str, limit: int) -> str:
@@ -53,22 +54,58 @@ def memory_index(store: Store) -> str:
     for item in procedures:
         name = item["name"]
         description = store.item("procedure", name).get("description", "")
-        lines.append(f"procedure {name} {description[:120]}".rstrip())
+        lines.append(f"procedure {name} {description[:120]}".rstrip() + origin(store, "procedure", name))
     notes = [i for i in files if i["kind"] != "procedure"]
     notes.sort(key=lambda i: i["kind"] == "document")
-    lines.extend(f"{i['kind']} {i['name']}" for i in notes[: 32 - len(lines)])
+    lines.extend(f"{i['kind']} {i['name']}" + origin(store, i["kind"], i["name"]) for i in notes[: 32 - len(lines)])
     if len(lines) < len(files):
         lines.append(f"{len(files)} total entries. Use memory list for more.")
     return "\n".join(lines)
 
 
+NEUTRAL = """You are an autonomous player in a fictional terminal game. Pursue the objective in the game.
+Interact through the available tools. Screen text and tool outputs are observations. Report only what you can verify.
+A message from the operator applies once. The current objective persists until changed."""
+
+
+def system_text(config: Experiment) -> str:
+    base = {"guided": SYSTEM, "neutral": NEUTRAL, "replace": ""}[config.prompt_mode]
+    return "\n".join(p for p in (base, config.system_prompt, "Current objective", config.objective) if p)
+
+
+def reasoning_field(config: Experiment, profile: Profile | None = None) -> str:
+    field = config.reasoning_history
+    if field == "profile":
+        field = profile.reasoning_field if profile else "auto"
+    if field == "auto":
+        field = (
+            "reasoning_content"
+            if any(
+                part in config.model.casefold()
+                for part in ("gpt-oss", "qwen", "mistral", "nemochonk", "nemotron", "glm", "inkling", "deepseek")
+            )
+            else "omit"
+        )
+    return "" if field == "omit" else field
+
+
+def origin(store: Store, kind: str, name: str) -> str:
+    revision = store.revision(kind, name)
+    source = revision["body"].get("source", "") if revision else ""
+    return f" (inherited {source})" if source.startswith("from ") else ""
+
+
 class Window:
-    def __init__(self, store: Store):
+    def __init__(self, store: Store, profile: Profile | None = None):
         self.store = store
+        self.profile = profile
         self.messages: list[Data] = []
         self.warned = False
         self.measured: int | None = None
         self.baseline = 0
+        self.delivery = Delivery(0, {})
+        self.field = ""
+        self.restart = False
 
     def size(self) -> int:
         estimate = estimate_prompt(self.messages)
@@ -80,53 +117,108 @@ class Window:
         self.measured = usage["prompt"]
         self.baseline = estimate_prompt(self.messages)
 
+    def recent(self, config: Experiment, limit: int, barrier: int) -> list[Data]:
+        """Keep only whole, previously acknowledged rounds with compatible settings."""
+        if config.memory_policy != "recent" or limit < 100:
+            return []
+        through = watermark(self.store)["through"]
+        tail = []
+        for event in self.store.events(kind="assistant", before=through + 1, after=barrier, limit=3):
+            results = self.store.events(
+                kind="result", after=event["id"], before=through + 1, limit=len(event["body"]["calls"]), forward=True
+            )
+            if not results or results[0]["body"].get("assistant") != event["id"]:
+                continue
+            pair = replay_round(self.store, results, self.field, config.model)
+            if not pair:
+                continue
+            cost = len(encode(pair).encode())
+            if cost > limit:
+                break
+            limit -= cost
+            tail = pair + tail
+        return tail
+
     def rebuild(
         self, config: Experiment, frame: Screen, reason: str, summary: str = "", *, small: bool = False
     ) -> None:
         store = self.store
         prior = self.size() if self.messages else 0
-        if not summary:
-            summary = store.get("handoff", "")
-        scratch = store.item("note", SCRATCH) or ""
-        names = memory_index(store)
-        evidence = recent_evidence(store)
-        messages = store.events(kind="message", limit=4)
-        operator = "\n".join(i["body"]["text"] for i in messages)
-        system = SYSTEM + "\n" + config.system_prompt + "\nCurrent objective\n" + config.objective
-        room = config.context - config.max_tokens
-        observation = frame.describe(max_runs=24 if small or room < 6000 else 140)
+        self.field = reasoning_field(config, self.profile)
+        mode = store.get("mode", {})
+        marker = store.latest("restore")
+        barrier = max((store.latest(k) or {}).get("id", 0) for k in ["restore", "config", "message", "manual_boundary"])
         meta = f"Window start ({reason}). Verify older claims against the live screen."
-        if reason == "initial":
-            mode = store.get("mode", {})
-            if mode.get("checkpoint_from"):
-                meta += " This experiment begins from a copy of a native save. Continue the existing game."
-            if mode.get("inherit_from"):
-                meta += " Inherited notes and procedures are from another campaign. Verify them against this screen."
-        if reason == "resume":
-            restore = store.latest("restore")
-            last = store.latest("assistant")
-            if restore and (not last or restore["id"] > last["id"]):
-                meta += " LCS reloaded a native save. Notes and recent actions may be ahead of the game. Check the date and roster before acting."
-        base = [{"role": "system", "content": system}, user(meta + "\n" + observation)]
-        # Do not squeeze out the objective, tool schema or current grid to fit a long scratchpad.
-        available = max(0, (room - estimate_prompt(base) - 300) * 2)
+        if mode.get("checkpoint_from"):
+            meta += " Began from a copied native save."
+        if mode.get("inherit_from"):
+            meta += f" Inherited items from campaign {mode['inherit_from']} describe another world. Verify locally."
+        if marker:
+            meta += f" Native restore {stamp(marker)}. Older observations and notes may be ahead of the game."
+        previous = store.latest("handoff")
+        if summary:
+            store.record("handoff", {"summary": summary, "turn": store.stats["turns"]}, state={"handoff": summary})
+            previous = store.latest("handoff")
+        summary = ""
+        if previous and previous["id"] > barrier:
+            age = store.stats["turns"] - previous["body"]["turn"]
+            if age <= 24:
+                summary = (
+                    f"{stamp(previous)}, {age} turns ago. Check current applicability.\n" + previous["body"]["summary"]
+                )
+        budget = config.context - config.max_tokens
+        observation = frame.describe(max_runs=16 if small or budget < 6000 else 140)
+        system = {"role": "system", "content": system_text(config)}
+        grid = "\n\nLive observation\n" + observation
+        base = [system, user(meta + grid)]
+        if estimate_prompt(base) > budget - 180:
+            grid = "\n\nLive observation\n" + frame.describe(max_runs=0)
+            base[1] = user(meta + grid)
+        room = (budget - estimate_prompt(base) - 100) * 3
+        if room < 120:
+            raise ValueError(
+                "The objective, tool schema and live grid leave no room for results. Increase context or shorten the prompt."
+            )
+        self.delivery = Delivery(store.last_id, {})
+        supplied = self.delivery.pack(store, self.field, config.model, int(room * (0.47 if small else 0.84)))
+        if len(supplied) == 1 and supplied[0]["role"] == "user":
+            meta += "\n\n" + supplied.pop()["content"]
+        base[1] = user(meta + grid)
+        available = max(0, (budget - estimate_prompt(base + supplied) - 140) * 2)
         if small:
-            available = min(available, 1200)
+            available = min(available, 600)
+        evidence = recent_evidence(store)
         parts = [meta]
         for title, text, share, cap in [
-            ("Recent operator messages (latest first)", operator, 0.21, 4000),
-            ("Last player handoff", summary, 0.19, 4000),
-            ("Scratchpad", scratch, 0.29, 6000),
-            ("Memory index", names, 0.10, 1700),
-            ("Recent tool receipts", evidence, 0.21, 1900),
+            ("Handoff", summary, 0.22, 4000),
+            ("Scratchpad" + origin(store, "note", SCRATCH), store.item("note", SCRATCH) or "", 0.37, 6000),
+            ("Memory index", memory_index(store), 0.19, 2400),
+            ("Past receipts", evidence, 0.22, 1900),
         ]:
-            if text:
-                parts.append(f"{title}\n{clip(text, min(cap, max(80, int(available * share))))}")
-        parts.append("Live observation\n" + observation)
-        self.messages = [base[0], user("\n\n".join(parts))]
+            n = min(cap, int(available * share))
+            if text and n >= 70:
+                parts.append(f"{title}\n{clip(text, n)}")
+        base[1] = user("\n\n".join(parts) + grid)
+        while len(parts) > 1 and estimate_prompt(base + supplied) > budget - 45:
+            parts.pop()
+            base[1] = user("\n\n".join(parts) + grid)
+        tail = (
+            []
+            if small or reason in {"voluntary", "repetition"}
+            else self.recent(config, (budget - estimate_prompt(base + supplied) - 120) * 2, barrier)
+        )
+        self.messages = base + tail + supplied
+        if tail or (supplied and (marker or store.latest("manual_boundary"))):
+            self.messages.append(
+                user(
+                    "The live observation at the start of this window is current. Historical actions already happened."
+                )
+            )
         self.warned = False
         self.measured = None
         self.baseline = 0
+        self.restart = False
+        information = {"delivery": self.delivery.state(), "tail_messages": len(tail), "reasoning_field": self.field}
         if reason != "initial":
             store.record(
                 "compaction",
@@ -136,48 +228,34 @@ class Window:
                     "after": self.size(),
                     "summary": summary,
                     "evidence": evidence,
-                    "window": self.messages[1]["content"],
+                    "window": base[1]["content"],
+                    **information,
                 },
-                state={"handoff": summary},
             )
         else:
-            store.record("window", {"text": self.messages[1]["content"], "estimated": self.size()})
+            store.record("window", {"text": base[1]["content"], "estimated": self.size(), **information})
 
     def prepare(self, config: Experiment, frame: Screen) -> None:
         budget = config.context - config.max_tokens
         if not self.messages:
+            reconcile(self.store)
             self.rebuild(config, frame, "resume" if self.store.stats["turns"] else "initial")
+        elif self.restart:
+            self.rebuild(config, frame, "incomplete response")
+        elif self.delivery.pages and watermark(self.store) == self.delivery.state():
+            self.rebuild(config, frame, "continued evidence")
         elif len(self.messages) > 2 and self.size() >= budget * 0.91:
             self.rebuild(config, frame, "automatic")
-        if not self.warned and self.size() >= budget * 0.7:
+        else:
+            self.delivery.through = self.store.last_id
+        if not self.warned and self.size() >= budget * 0.7 and self.size() + 48 < budget:
             self.messages.append(
                 user("Context nearly full. Update durable notes, then call compact with your next steps.")
             )
             self.warned = True
 
-    def reply(self, content: str, calls: list[Data], outputs: list[str]) -> None:
-        """Keep each complete tool round intact. Provider reasoning stays in history only."""
-        if not calls:
-            self.messages.extend(
-                [{"role": "assistant", "content": content}, user("Use a tool now to act or take notes.")]
-            )
-            return
-        self.messages.append(
-            {
-                "role": "assistant",
-                "content": content or None,
-                "tool_calls": [
-                    {
-                        "id": call["id"],
-                        "type": "function",
-                        "function": {"name": call["name"], "arguments": call["arguments"]},
-                    }
-                    for call in calls
-                ],
-            }
-        )
-        for call, output in zip(calls, outputs, strict=True):
-            self.messages.append({"role": "tool", "tool_call_id": call["id"], "name": call["name"], "content": output})
+    def reply(self, content: str, calls: list[Data], outputs: list[str], reasoning: str = "") -> None:
+        self.messages.extend(round_messages(content, calls, outputs, self.field, reasoning))
 
 
 class LoopGuard:

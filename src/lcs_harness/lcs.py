@@ -105,8 +105,9 @@ async def ready(terminal: Terminal, reattached: bool, timeout: float = 20) -> Sc
     end = time.monotonic() + timeout
     while time.monotonic() < end:
         screen = await terminal.read()
-        if (reattached and screen.text.strip() and VERSION in screen.title) or at_title(screen):
-            if VERSION not in screen.title:
+        version = re.search(r"(?<![\d.])" + re.escape(VERSION) + r"(?![\d.])", screen.title)
+        if (reattached and screen.text.strip() and version) or at_title(screen):
+            if not version:
                 raise ValueError(f"Expected LCS {VERSION}, found {screen.title!r}")
             return screen
         await asyncio.sleep(0.08)

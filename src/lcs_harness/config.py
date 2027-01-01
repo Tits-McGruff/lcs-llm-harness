@@ -23,6 +23,9 @@ class Profile(Strict):
     stream: bool = True
     include_usage: bool = True
     timeout: float = Field(180, ge=5, le=3600)
+    total_timeout: float = Field(3600, ge=5, le=86400)
+    recover_outages: bool = True
+    reasoning_field: Literal["auto", "omit", "reasoning", "reasoning_content"] = "auto"
     retries: int = Field(3, ge=0, le=8)
     context: int = Field(32768, ge=4096, le=2_000_000)
 
@@ -109,6 +112,11 @@ class Experiment(Strict):
         default="Learn to play Liberal Crime Squad and win a campaign.", min_length=1, max_length=4000
     )
     system_prompt: str = Field(default="", max_length=6000)
+    prompt_mode: Literal["guided", "neutral", "replace"] = "guided"
+    memory_policy: Literal["handoff", "recent"] = "recent"
+    reasoning_history: Literal["profile", "omit", "reasoning", "reasoning_content"] = "profile"
+    seed: int | None = Field(None, ge=0, le=2**31 - 1)
+    top_k: int | None = Field(None, ge=0, le=10000)
     profile: str = "llama.cpp"
     model: str = Field(default="local-model", min_length=1, max_length=200)
     temperature: float | None = Field(default=0.7, ge=0, le=2)
@@ -128,6 +136,8 @@ class Experiment(Strict):
 
     @model_validator(mode="after")
     def budget(self) -> Self:
+        if self.prompt_mode == "replace" and not self.system_prompt.strip():
+            raise ValueError("Supply the replacement prompt")
         if self.context - self.max_tokens < 3072:
             raise ValueError("Leave at least 3072 tokens for tools and game observations")
         return self
@@ -141,3 +151,4 @@ class NewCampaign(Strict):
     inherit_from: str | None = None
     inherit_notes: bool = False
     inherit_procedures: bool = False
+    inherit_knowledge: bool = False

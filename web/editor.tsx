@@ -58,7 +58,8 @@ export function Editor({ host, current, close, save }: EditorProps) {
   const [checkpoint, setCheckpoint] = useState("");
   const available = host.campaigns.filter((c) => c.can_copy_save);
   const [parent, inherit] = useState("");
-  const [notes, setNotes] = useState(true);
+  const [notes, setNotes] = useState(false);
+  const [knowledge, setKnowledge] = useState(true);
   const [procedures, setProcedures] = useState(true);
   const [models, setModels] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
@@ -143,6 +144,7 @@ export function Editor({ host, current, close, save }: EditorProps) {
                     documents,
                     inherit_from: parent || null,
                     inherit_notes: !!parent && notes,
+                    inherit_knowledge: !!parent && knowledge && !notes,
                     inherit_procedures: !!parent && procedures,
                   },
               !current && start,
@@ -321,10 +323,19 @@ export function Editor({ host, current, close, save }: EditorProps) {
                     <label class="check">
                       <input
                         type="checkbox"
+                        checked={knowledge || notes}
+                        disabled={notes}
+                        onChange={(e) => setKnowledge(e.currentTarget.checked)}
+                      />
+                      Learned knowledge
+                    </label>
+                    <label class="check">
+                      <input
+                        type="checkbox"
                         checked={notes}
                         onChange={(e) => setNotes(e.currentTarget.checked)}
                       />
-                      Notes &amp; scratchpad
+                      All notes &amp; scratchpad
                     </label>
                     <label class="check">
                       <input
@@ -337,8 +348,9 @@ export function Editor({ host, current, close, save }: EditorProps) {
                   </div>
                 )}
                 <small>
-                  Notes and procedures are copied once, independently of the
-                  starting game. The original campaign stays unchanged.
+                  Learned knowledge copies only knowledge/ notes. All notes
+                  includes the previous world’s working state. These are
+                  independent copies.
                 </small>
               </div>
             </details>
@@ -359,6 +371,10 @@ export function Editor({ host, current, close, save }: EditorProps) {
               <div class="pair">
                 {number("Temperature", "temperature", 0, 2, 0.01, true)}
                 {number("Top P", "top_p", 0.01, 1, 0.01, true)}
+              </div>
+              <div class="pair">
+                {number("Top K", "top_k", 0, 10000, 1, true)}
+                {number("Sampling seed", "seed", 0, 2147483647, 1, true)}
               </div>
               <label>
                 Reasoning
@@ -388,7 +404,50 @@ export function Editor({ host, current, close, save }: EditorProps) {
                 )}
               </div>
               <label>
-                Additional system prompt
+                Tool-call reasoning history
+                <select
+                  value={form.reasoning_history ?? "profile"}
+                  onChange={(e) =>
+                    patch({ reasoning_history: e.currentTarget.value })
+                  }
+                >
+                  <option value="profile">Profile / model default</option>
+                  <option value="omit">Omit prior reasoning</option>
+                  <option value="reasoning_content">reasoning_content</option>
+                  <option value="reasoning">reasoning</option>
+                </select>
+              </label>
+              <label>
+                After a context reset
+                <select
+                  value={form.memory_policy ?? "recent"}
+                  onChange={(e) =>
+                    patch({ memory_policy: e.currentTarget.value })
+                  }
+                >
+                  <option value="recent">Memory and recent tool rounds</option>
+                  <option value="handoff">
+                    Memory and pending results only
+                  </option>
+                </select>
+              </label>
+              <label>
+                System prompt mode
+                <select
+                  value={form.prompt_mode ?? "guided"}
+                  onChange={(e) =>
+                    patch({ prompt_mode: e.currentTarget.value })
+                  }
+                >
+                  <option value="guided">Guided · recommends automation</option>
+                  <option value="neutral">Neutral · no strategy advice</option>
+                  <option value="replace">Replace default prompt</option>
+                </select>
+              </label>
+              <label>
+                {form.prompt_mode === "replace"
+                  ? "Replacement system prompt"
+                  : "Additional system prompt"}
                 <textarea
                   rows={4}
                   maxLength={6000}

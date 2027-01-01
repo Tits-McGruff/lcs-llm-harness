@@ -79,6 +79,7 @@ class Campaign:
         try:
             await self.game.connect()
             if manual:
+                self.store.record("manual_boundary", {"screen": self.game.frame_id})
                 self.transition("manual")
             else:
                 self.game.check_resume()
@@ -236,7 +237,7 @@ class Registry:
                 raise ValueError("Choose a stopped campaign with exactly one native save.")
             save = candidates[0]
         inherit = []
-        if spec.inherit_notes or spec.inherit_procedures:
+        if spec.inherit_notes or spec.inherit_procedures or spec.inherit_knowledge:
             if not spec.inherit_from:
                 raise ValueError("Choose an experiment to inherit from")
             inherit = self.get(spec.inherit_from).store.items()
@@ -269,8 +270,11 @@ class Registry:
             "checkpoint_sha256": save_hash,
             "manual": spec.manual,
             "documents": bool(spec.documents),
-            "inherit_from": spec.inherit_from if spec.inherit_notes or spec.inherit_procedures else None,
+            "inherit_from": spec.inherit_from
+            if spec.inherit_notes or spec.inherit_procedures or spec.inherit_knowledge
+            else None,
             "inherit_notes": spec.inherit_notes,
+            "inherit_knowledge": spec.inherit_knowledge,
             "inherit_procedures": spec.inherit_procedures,
         }
         campaign.store.record(
@@ -280,10 +284,16 @@ class Registry:
         )
         campaign.game.check_saves()
         for entry in inherit:
-            if (entry["kind"] == "note" and spec.inherit_notes) or (
-                entry["kind"] == "procedure" and spec.inherit_procedures
-            ):
-                campaign.store.put(entry["kind"], entry["name"], entry["value"], f"from {spec.inherit_from}")
+            if (
+                entry["kind"] == "note"
+                and (spec.inherit_notes or (spec.inherit_knowledge and entry["name"].startswith("knowledge/")))
+            ) or (entry["kind"] == "procedure" and spec.inherit_procedures):
+                campaign.store.put(
+                    entry["kind"],
+                    entry["name"],
+                    entry["value"],
+                    f"from {spec.inherit_from} revision {entry['revision']}",
+                )
         add_document(campaign.store, "manual", manual)
         add_document(campaign.store, "operator", spec.documents)
         return campaign

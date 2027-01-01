@@ -83,6 +83,7 @@ class Step(Strict):
 
 
 class Procedure(Strict):
+    literal: bool = False
     description: str = Field(default="", max_length=500)
     steps: list[Step] = Field(min_length=1, max_length=32)
 
@@ -124,7 +125,7 @@ def compile_steps(script: Procedure, args: Params | None = None, rows: list[Para
         if any(not isinstance(v, (int, str)) or len(str(v)) > 300 for v in params.values()):
             raise ValueError("Parameters must be short strings or numbers")
         for step in script.steps:
-            spec = Step.model_validate(substitute(step.model_dump(), params))
+            spec = step if script.literal else Step.model_validate(substitute(step.model_dump(), params))
             keys = expand_keys(spec.keys) if spec.keys else []
             total += len(keys)
             if total > MAX_KEYS:

@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
+import time
 from collections.abc import Callable
 from contextlib import suppress
 from typing import Any
 
-from openai import APIStatusError
+import httpx
+from openai import APIConnectionError, APIStatusError
 
 from .config import Profile
 from .context import LoopGuard, Window, clip, user
+from .delivery import receipt, watermark
 from .inference import Inference
 from .memory import Memory
 from .procedures import Procedure, compile_steps
@@ -48,7 +52,7 @@ class Agent:
         self.config = self.store.config
         self.profile = profile
         self.factory = factory
-        self.window = Window(self.store)
+        self.window = Window(self.store, profile)
         self.guard = LoopGuard()
         self.stop = asyncio.Event()
         self.inflight: asyncio.Task[Data] | None = None
@@ -82,6 +86,18 @@ class Agent:
         while not self.stop.is_set():
             self.phase = "generating"
             self.streaming = delta_state()
+            request = self.store.record(
+                "request",
+                {
+                    "delivery": self.window.delivery.state(),
+                    "sha256": hashlib.sha256(encode(self.window.messages).encode()).hexdigest(),
+                    "estimated": self.window.size(),
+                    "messages": len(self.window.messages),
+                    "reasoning_field": self.window.field,
+                },
+                state={"delivery": watermark(self.store)} if self.store.get("delivery") is None else None,
+            )
+            started = time.monotonic()
             self.inflight = asyncio.create_task(client.generate(self.window.messages, self.config, self.stream))
             try:
                 while not self.inflight.done():
@@ -94,7 +110,10 @@ class Agent:
                             self.inflight.cancel()
                             await asyncio.gather(self.inflight, return_exceptions=True)
                             raise
-                return await self.inflight
+                response = await self.inflight
+                response["request"] = request
+                response["model"] = self.config.model
+                return response
             except asyncio.CancelledError:
                 self.partial("interrupted")
                 if not self.stop.is_set():
@@ -106,6 +125,8 @@ class Agent:
             except Exception as exc:
                 error = f"{type(exc).__name__} {str(exc)[:800]}"
                 self.partial("inference error")
+                if context_error(exc) and reduced:
+                    raise
                 if context_error(exc) and not reduced:
                     self.window.rebuild(self.config, self.session.screen, "server overflow", small=True)
                     reduced = True
@@ -116,13 +137,30 @@ class Agent:
                     and exc.status_code not in {408, 409, 425, 429}
                 ):
                     raise
-                if retries >= self.profile.retries:
+                transient = isinstance(
+                    exc, (APIConnectionError, httpx.TransportError, TimeoutError, ConnectionError, APIStatusError)
+                )
+                persistent = (
+                    transient and self.profile.recover_outages and self.profile.retries > 0 and not context_error(exc)
+                )
+                if retries >= self.profile.retries and not persistent:
                     raise
-                delay = min(60, 2**retries * 2)
+                delay = min(60, 2 ** min(5, retries) * 2)
                 retries += 1
-                self.store.record("retry", {"error": error, "attempt": retries, "seconds": delay})
+                self.store.record(
+                    "retry",
+                    {
+                        "error": error,
+                        "attempt": retries,
+                        "seconds": delay,
+                        "request": request,
+                        "elapsed": time.monotonic() - started,
+                    },
+                )
                 self.phase = "retrying"
                 await self.wait(delay)
+                if not self.stop.is_set() and await self.session.refresh():
+                    self.window.rebuild(self.config, self.session.screen, "display changed during outage")
             finally:
                 self.inflight = None
         return None
@@ -160,6 +198,8 @@ class Agent:
 
     async def act(self, response: Data) -> str:
         calls = response["calls"]
+        assistant = self.store.latest("assistant")
+        owner = assistant["id"] if assistant else None
         contents = []
         safe_calls = []
         handoff = ""
@@ -174,7 +214,7 @@ class Agent:
         for call in calls:
             name = call["name"]
             raw = call["arguments"]
-            event = self.store.record("tool", call)
+            event = self.store.record("tool", {**call, "assistant": owner})
             args: Any = {}
             try:
                 args = json.loads(raw or "{}")
@@ -207,15 +247,19 @@ class Agent:
             )
             key_args = args.get("keys") if name == "play" and isinstance(args, dict) else None
             actions.append(name + encode(key_args if key_args else args))
-            self.store.record("result", {"tool": event, "name": name, "args": raw, "output": output})
-            if "final" in output:
-                # Keep the final grid even if intermediate inspections exceed the reply budget.
-                detail = {k: v for k, v in output.items() if k != "final"}
-                receipt = clip(encode(detail), min(16000, self.config.context)) + "\n" + output["final"]
-            else:
-                receipt = clip(encode(output), min(11000, self.config.context))
-            contents.append(receipt)
-        self.window.reply(response["content"], safe_calls, contents)
+            result_id = self.store.record(
+                "result",
+                {
+                    "tool": event,
+                    "name": name,
+                    "args": raw,
+                    "output": output,
+                    "call": safe_calls[-1],
+                    "assistant": owner,
+                },
+            )
+            contents.append(receipt(self.store.event(result_id)))
+        self.window.reply(response["content"], safe_calls, contents, response.get("reasoning", ""))
         if interrupted:
             self.window.messages.append(user("Batch stopped. Reassess from the current state. " + interrupted))
         if handoff:
@@ -256,7 +300,12 @@ class Agent:
                 response = await self.request(client)
                 if not response:
                     break
-                self.store.record("assistant", response)
+                complete = response["finish"] in {"stop", "tool_calls", "function_call"} and not self.stop.is_set()
+                self.store.record(
+                    "assistant", response, state={"delivery": self.window.delivery.state()} if complete else None
+                )
+                if not complete:
+                    self.window.restart = True
                 self.streaming = delta_state()
                 self.window.account(response["usage"])
                 if self.stop.is_set():

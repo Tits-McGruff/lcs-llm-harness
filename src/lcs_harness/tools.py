@@ -79,18 +79,19 @@ TOOLS = [
     ),
     tool(
         "memory",
-        "Persistent text. Default name scratchpad. list accepts prefix query. search finds notes/docs. "
+        "Persistent text. Default scratchpad and normal notes are campaign-specific. Use knowledge/ names for transferable lessons. list accepts prefix query. search finds notes/docs. receipt reads result at event ID with offset. "
         "history searches prior events (kind=screen for screen IDs). read uses character offset. write overwrites, append adds text, replace "
         "changes a unique exact query to text. delete removes a note. docs/ is read-only.",
         {
             "action": {
                 "type": "string",
-                "enum": ["list", "read", "search", "history", "write", "append", "replace", "delete"],
+                "enum": ["list", "read", "search", "history", "write", "append", "replace", "delete", "receipt"],
             },
             "name": STRING,
             "text": STRING,
             "query": STRING,
             "offset": INTEGER,
+            "at": INTEGER,
             "kind": STRING,
         },
         ["action"],
@@ -134,7 +135,15 @@ class PlayRequest(Step):
             name = valid_name(self.save_as)
             if store.item("procedure", name) is not None:
                 raise ValueError(f"Procedure {name!r} already exists. Use procedure run to repeat or save to edit it.")
-        return Procedure(steps=[Step.model_validate(self.model_dump(exclude={"save_as"}))])
+        step = Step.model_validate(self.model_dump(exclude={"save_as"}))
+        return Procedure(
+            literal=any("{" in key for key in step.keys)
+            or any(
+                "{" in text
+                for text in [step.guard or "", step.after or "", *step.stop_on, *(c.expect for c in step.checks)]
+            ),
+            steps=[step],
+        )
 
 
 class ProcedureRequest(Strict):

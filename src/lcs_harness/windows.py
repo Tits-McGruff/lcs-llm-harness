@@ -43,6 +43,7 @@ class WindowsTerminal:
         self.bridge = bridge
         self.reattached = reattached
         self.unsettled = False
+        self.transitions: list[tuple[Screen, float]] = []
 
     @staticmethod
     def existing(executable: Path) -> psutil.Process | None:
@@ -107,6 +108,7 @@ class WindowsTerminal:
             return None
 
     async def _request(self, key: str | None) -> Screen:
+        self.transitions.clear()
         if not self.alive():
             raise GameExited
         proc = self.bridge
@@ -115,7 +117,11 @@ class WindowsTerminal:
             try:
                 proc.stdin.write((json.dumps(key) + "\n").encode())
                 await proc.stdin.drain()
-                line = await proc.stdout.readline()
+                while line := await proc.stdout.readline():
+                    data = json.loads(line)
+                    if "transition" not in data:
+                        break
+                    self.transitions.append((Screen.restore(data["transition"]), data["elapsed"]))
             except BrokenPipeError, ConnectionResetError:
                 line = b""
             if not line:

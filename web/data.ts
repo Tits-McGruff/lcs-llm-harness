@@ -4,6 +4,11 @@ export interface Experiment {
   profile: string;
   objective: string;
   system_prompt: string;
+  prompt_mode: string;
+  reasoning_history: string;
+  memory_policy: string;
+  seed: number | null;
+  top_k: number | null;
   temperature: number | null;
   top_p: number | null;
   reasoning: string;
@@ -23,6 +28,7 @@ export interface Entry {
     documents: boolean;
     inherit_from: string | null;
     inherit_notes: boolean;
+    inherit_knowledge?: boolean;
     inherit_procedures: boolean;
   };
   updated: number;
@@ -137,7 +143,22 @@ export async function stream(
   }
 }
 export function merge(old: Snapshot, packet: Packet): Snapshot {
-  const events = packet.events || [];
+  const events = (packet.events || []).filter(
+    (e) =>
+      ![
+        "input",
+        "screen",
+        "batch",
+        "window",
+        "runtime",
+        "created",
+        "process",
+        "document",
+        "request",
+        "manifest",
+        "progress",
+      ].includes(e.kind),
+  );
   const ids = new Set(events.map((e) => e.id));
   return {
     seq: packet.state.seq,

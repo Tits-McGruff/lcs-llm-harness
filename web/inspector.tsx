@@ -35,6 +35,11 @@ interface Props {
 }
 const labels: Record<string, string> = {
   created: "Campaign created",
+  request: "Inference request",
+  handoff: "Handoff",
+  manual_boundary: "Manual control",
+  manifest: "Run configuration",
+  progress: "Game progress",
   window: "Context initialized",
   status: "Campaign",
   process: "Game process",
@@ -292,6 +297,9 @@ function ActivityFeed({ data, session, replay, seek, message }: Props) {
       if (e.kind === "exit" && !e.body.code) return false;
       return ![
         "input",
+        "manifest",
+        "request",
+        "progress",
         "screen",
         "batch",
         "window",
@@ -394,7 +402,7 @@ function ActivityFeed({ data, session, replay, seek, message }: Props) {
             value={text}
             onInput={(e) => setText(e.currentTarget.value)}
             aria-label="Message agent"
-            placeholder="Message the agent…"
+            placeholder="Send a one-time message…"
           />
           <button
             type="submit"

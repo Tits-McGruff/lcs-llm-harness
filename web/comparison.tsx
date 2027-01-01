@@ -13,6 +13,7 @@ function knowledge(campaign: Entry, campaigns: Entry[]) {
     const parent = campaigns.find((c) => c.id === mode.inherit_from);
     const parts = [
       mode.inherit_notes && "Notes",
+      mode.inherit_knowledge && "Knowledge",
       mode.inherit_procedures && "Procedures",
     ].filter(Boolean);
     sources.push(

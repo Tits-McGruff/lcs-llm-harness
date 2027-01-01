@@ -49,7 +49,12 @@ def unpack(row: sqlite3.Row) -> Data:
 def catalog(path: Path) -> Data:
     """Read the list entry without opening an active session or migrating anything."""
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
-        state = {key: json.loads(value) for key, value in db.execute("SELECT name,body FROM state")}
+        state = {
+            key: json.loads(value)
+            for key, value in db.execute(
+                "SELECT name,body FROM state WHERE name IN ('stats','status','reason','updated','config','mode','progress')"
+            )
+        }
         if "stats" in state:
             include_procedure_stats(db, state["stats"])
         return state
@@ -195,10 +200,17 @@ class Store:
         ).fetchone()
         return unpack(row) if row else None
 
+    def event(self, seq: int) -> Data:
+        row = self.db.execute("SELECT * FROM events WHERE id=?", (seq,)).fetchone()
+        if not row:
+            raise ValueError(f"No event #{seq}")
+        return unpack(row)
+
     def terminal_trace(self, after: int, limit: int) -> list[Data]:
         """Preserve lifecycle boundaries and unmatched key intents in recorded sequences."""
         rows = self.db.execute(
             "SELECT * FROM events WHERE id>? AND kind IN ('screen','input','process','exit','interruption') "
+            "AND (kind!='screen' OR json_extract(body,'$.transient') IS NOT 1) "
             "ORDER BY id LIMIT ?",
             (after, limit),
         )
@@ -213,12 +225,16 @@ class Store:
         after: int = 0,
         limit: int = 50,
         forward: bool = False,
+        activity: bool = False,
     ) -> list[Data]:
         sql = "SELECT e.* FROM events e "
         args: list[Any] = []
-        if query.strip():
+        if query.strip() and all(c.isalnum() or c.isspace() for c in query):
             sql += "JOIN search s ON s.rowid=e.id WHERE search MATCH ? AND "
             args.append('"' + query.replace('"', '""') + '"')
+        elif query.strip():
+            sql += "JOIN search s ON s.rowid=e.id WHERE instr(lower(s.words),lower(?))>0 AND "
+            args.append(query)
         else:
             sql += "WHERE "
         sql += "e.id>? AND e.id<? "
@@ -226,6 +242,8 @@ class Store:
         if kind:
             sql += "AND e.kind=? "
             args.append(kind)
+        if activity:
+            sql += "AND e.kind NOT IN ('input','screen','batch','window','runtime','created','process','document','request','manifest','progress') "
         sql += ("ORDER BY e.id ASC " if forward else "ORDER BY e.id DESC ") + "LIMIT ?"
         return [unpack(row) for row in self.db.execute(sql, [*args, limit])]
 
@@ -291,7 +309,7 @@ class Store:
         rows = self.db.execute(
             f"""
             WITH last AS (SELECT max(event) AS seq FROM revisions WHERE event<=? GROUP BY kind,name)
-            SELECT r.kind,r.name,r.event,{select} AS body FROM last
+            SELECT r.kind,r.name,r.event,{select} AS body,json_extract(e.body,'$.source') AS source FROM last
             JOIN revisions r ON r.event=last.seq JOIN events e ON e.id=r.event
             WHERE NOT r.deleted ORDER BY r.kind,r.name""",
             (self.last_id if at is None else at,),
@@ -301,6 +319,7 @@ class Store:
                 "kind": r["kind"],
                 "name": r["name"],
                 "revision": r["event"],
+                "source": r["source"],
                 **({"value": json.loads(r["body"])["value"]} if values else {}),
             }
             for r in rows

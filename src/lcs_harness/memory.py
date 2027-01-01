@@ -24,16 +24,24 @@ def add_document(store: Store, name: str, content: str) -> None:
 
 
 class Memory(Strict):
-    action: Literal["list", "read", "search", "history", "write", "append", "replace", "delete"]
+    action: Literal["list", "read", "search", "history", "write", "append", "replace", "delete", "receipt"]
     name: str = SCRATCH
     text: str = ""
     query: str = ""
     kind: str = Field(default="", max_length=32)
     offset: int = Field(default=0, ge=0, le=10_000_000)
 
+    at: int = Field(default=0, ge=0, le=2**63 - 1)
+
     def run(self, store: Store) -> Data:
         name = valid_name(self.name)
         kind = "document" if name.startswith("docs/") else "note"
+        if self.action == "receipt":
+            event = store.event(self.at)
+            if event["kind"] != "result":
+                raise ValueError("Supply a tool result event ID in at")
+            text = encode(event["body"]["output"])
+            return {"at": self.at, "length": len(text), "text": text[self.offset : self.offset + 6000]}
         if self.action == "list":
             matches = [
                 item for item in store.items(values=False) if item["name"].casefold().startswith(self.query.casefold())
@@ -62,7 +70,7 @@ class Memory(Strict):
         if self.action == "search":
             matches = []
             for item in store.items():
-                text = item["value"] if item["kind"] != "procedure" else encode(item["value"])
+                text = item["value"] if isinstance(item["value"], str) else encode(item["value"])
                 found = re.search(re.escape(self.query), text, re.IGNORECASE)
                 if found or self.query.casefold() in item["name"].casefold():
                     pos = found.start() if found else 0
@@ -70,6 +78,7 @@ class Memory(Strict):
                         {
                             "name": item["name"],
                             "kind": item["kind"],
+                            "source": item["source"],
                             "offset": max(0, pos - 120),
                             "excerpt": text[max(0, pos - 120) : pos + 250],
                         }
@@ -79,7 +88,14 @@ class Memory(Strict):
         if self.action == "read":
             if old is None:
                 raise ValueError(f"No text named {name}. Use list to find it.")
-            return {"name": name, "length": len(old), "text": old[self.offset : self.offset + 5000]}
+            revision = store.revision(kind, name)
+            assert revision
+            return {
+                "name": name,
+                "source": revision["body"]["source"],
+                "length": len(old),
+                "text": old[self.offset : self.offset + 6000],
+            }
         if kind == "document":
             raise ValueError("Reference documents are read-only")
         value: str | None = self.text

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncGenerator, Callable
 from typing import Any, cast
 from uuid import uuid4
 
@@ -29,6 +29,10 @@ def estimate_prompt(messages: list[Data]) -> int:
 
 def parameters(config: Experiment, profile: Profile) -> Data:
     extra = profile.extra_body.copy()
+    if config.top_k is not None:
+        extra["top_k"] = config.top_k
+    if config.seed is not None:
+        extra["seed"] = config.seed
     if config.reasoning in ("on", "off"):
         extra["chat_template_kwargs"] = {
             **extra.get("chat_template_kwargs", {}),
@@ -147,6 +151,11 @@ class Output:
             "completion": completion or estimate(generated),
             "cached": (self.usage.get("prompt_tokens_details") or {}).get("cached_tokens")
             or self.timings.get("cache_n", 0),
+            "cache_reported": "cache_n" in self.timings
+            or "cached_tokens" in (self.usage.get("prompt_tokens_details") or {}),
+            "prompt_seconds": (self.timings.get("prompt_ms") or 0) / 1000,
+            "evaluated": self.timings.get("prompt_n"),
+            "reasoning_chars": len(self.reasoning),
             "reasoning_tokens": (self.usage.get("completion_tokens_details") or {}).get("reasoning_tokens"),
             "generation_seconds": round(duration, 4),
             "seconds": round(now - self.started, 4),
@@ -168,12 +177,13 @@ class Inference:
             base_url=profile.base_url,
             api_key=profile.key(),
             max_retries=0,
+            timeout=httpx.Timeout(profile.timeout),
             http_client=httpx.AsyncClient(
                 trust_env=False, follow_redirects=False, transport=transport, timeout=profile.timeout
             ),
         )
 
-    async def packets(self, messages: list[Data], config: Experiment) -> AsyncIterator[Data]:
+    async def packets(self, messages: list[Data], config: Experiment) -> AsyncGenerator[Data]:
         response: Any = await self.client.chat.completions.create(
             messages=cast(Any, messages), **parameters(config, self.profile)
         )
@@ -186,9 +196,17 @@ class Inference:
 
     async def generate(self, messages: list[Data], config: Experiment, emit: Delta) -> Data:
         output = Output(emit)
-        async with asyncio.timeout(self.profile.timeout):
-            async for packet in self.packets(messages, config):
-                output.feed(packet)
+        async with asyncio.timeout(self.profile.total_timeout):
+            packets = self.packets(messages, config)
+            try:
+                while True:
+                    async with asyncio.timeout(self.profile.timeout):
+                        packet = await anext(packets, None)
+                    if packet is None:
+                        break
+                    output.feed(packet)
+            finally:
+                await packets.aclose()
         return output.result(messages)
 
     async def models(self) -> list[str]:

@@ -33,12 +33,15 @@ class Amendment(Strict):
 
 
 def snapshot(store: Store, at: int) -> Data:
+    events = store.events(before=at + 1, activity=True, limit=100)
+    if at and (not events or events[0]["id"] != at):
+        events.insert(0, store.event(at))
     return {
         "seq": at,
         "screen": store.latest("screen", at),
         "assistant": store.latest("assistant", at),
         "items": store.items(at, values=False),
-        "events": store.events(before=at + 1, limit=30),
+        "events": events,
     }
 
 

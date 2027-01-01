@@ -167,7 +167,7 @@ def run_spec(settings: Settings, args: argparse.Namespace) -> NewCampaign | None
             raise ValueError("Use --resume with --turns or --save-at-base only. Set other options on a new campaign.")
         return None
     if bool(args.inherit_from) != bool(args.inherit):
-        raise ValueError("Use --inherit-from ID together with --inherit notes, procedures or both.")
+        raise ValueError("Use --inherit-from ID together with --inherit knowledge, procedures, learned, notes or both.")
     profile = settings.profile(overrides.get("profile", "llama.cpp"))
     config = Experiment.model_validate(
         {
@@ -184,8 +184,9 @@ def run_spec(settings: Settings, args: argparse.Namespace) -> NewCampaign | None
         documents=args.documents.read_text(encoding="utf-8-sig") if args.documents else "",
         checkpoint_from=args.checkpoint_from,
         inherit_from=args.inherit_from,
+        inherit_knowledge=args.inherit in {"knowledge", "learned"},
         inherit_notes=args.inherit in {"notes", "both"},
-        inherit_procedures=args.inherit in {"procedures", "both"},
+        inherit_procedures=args.inherit in {"procedures", "both", "learned"},
     )
 
 
@@ -234,7 +235,7 @@ def parser() -> argparse.ArgumentParser:
     run.add_argument("--resume", metavar="ID")
     run.add_argument("--checkpoint-from", metavar="ID", help="Start an independent run on a stopped campaign's save")
     run.add_argument("--inherit-from", metavar="ID", help="Copy part of another campaign's library")
-    run.add_argument("--inherit", choices=("notes", "procedures", "both"))
+    run.add_argument("--inherit", choices=("notes", "procedures", "both", "knowledge", "learned"))
     run.add_argument("--name")
     run.add_argument("--model")
     run.add_argument("--profile")
@@ -242,6 +243,11 @@ def parser() -> argparse.ArgumentParser:
     run.add_argument("--max-tokens", type=int)
     run.add_argument("--temperature", type=float)
     run.add_argument("--top-p", type=float)
+    run.add_argument("--top-k", type=int)
+    run.add_argument("--seed", type=int)
+    run.add_argument("--prompt-mode", choices=("guided", "neutral", "replace"))
+    run.add_argument("--reasoning-history", choices=("profile", "omit", "reasoning", "reasoning_content"))
+    run.add_argument("--memory-policy", choices=("recent", "handoff"))
     run.add_argument("--delay", type=float, help="Seconds between model turns")
     run.add_argument("--reasoning")
     run.add_argument("--objective")

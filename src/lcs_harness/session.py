@@ -84,7 +84,7 @@ class Session:
                     self.store.record(
                         "restore", {"name": only_name, "checkpoint": checkpoint["id"] if checkpoint else None}
                     )
-        except OSError, TimeoutError, RuntimeError:
+        except BaseException:
             await self.detach()
             raise
 
@@ -115,7 +115,21 @@ class Session:
                 raise GameExited
             lcs.check_key(self.screen, key)
             self.store.record("input", {"key": key, "origin": origin, "batch": self.current_batch})
-            frame = await self.terminal.press(key)
+            try:
+                frame = await self.terminal.press(key)
+            finally:
+                for transition, elapsed in getattr(self.terminal, "transitions", ()):
+                    self.store.record(
+                        "screen",
+                        {
+                            "screen": transition.as_dict(),
+                            "origin": origin,
+                            "key": key,
+                            "batch": self.current_batch,
+                            "transient": True,
+                            "elapsed": elapsed,
+                        },
+                    )
             self.record(frame, origin, key)
             return frame
 
@@ -156,8 +170,8 @@ class Session:
 
     async def detach(self) -> None:
         if self.terminal:
-            await self.terminal.close()
-            self.terminal = None
+            terminal, self.terminal = self.terminal, None
+            await terminal.close()
         self.frame = None
 
     async def exited(self) -> int | None:
