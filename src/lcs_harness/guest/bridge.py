@@ -1,9 +1,10 @@
-"""Run a shell with ordinary stdio. Two inherited descriptors carry the lcs protocol."""
+"""Serve the local Python package while one shell is running. Only this process owns host stdio."""
 
 import base64
 import contextlib
 import json
 import os
+import socketserver
 import stat
 import subprocess
 import sys
@@ -73,6 +74,24 @@ def snapshot():
     return "; ".join(errors)[:300]
 
 
+class GameCall(socketserver.StreamRequestHandler):
+    """Serialize requests from local scripts and their subprocesses."""
+
+    timeout = 4
+
+    def handle(self):
+        line = self.rfile.readline(64001)
+        if len(line) > 64000 or not line.endswith(b"\n"):
+            self.wfile.write(b'{"error":"Game request exceeds 64000 bytes"}\n')
+            return
+        request = json.loads(line)
+        if not isinstance(request, dict) or request.get("op") not in ("grid", "history", "play", "memory"):
+            self.wfile.write(b'{"error":"Unknown game call"}\n')
+            return
+        send(op=request["op"], args=request.get("args", {}))
+        self.wfile.write(sys.stdin.buffer.readline())
+
+
 def main():
     if sys.platform != "linux":
         sys.exit("Run the workspace bridge inside its Linux container.")
@@ -85,15 +104,14 @@ def main():
         sys.exit("Previous workspace command is still running. Check its effects before continuing.")
     seed(args["seed"])
     send(op="ready")
-    source, target = os.dup(0), os.dup(1)
-    # A shell pipe or redirected stdout never becomes a game command.
-    status = subprocess.call(
-        ["/bin/bash", "-c", args["command"]],
-        env=os.environ | {"LCS_IN": str(source), "LCS_OUT": str(target)},
-        stdin=subprocess.DEVNULL,
-        stdout=sys.stderr,
-        pass_fds=(source, target),
-    )
+    with socketserver.UnixStreamServer("/tmp/lcs.sock", GameCall) as server:
+        server.timeout = 0.025
+        with subprocess.Popen(
+            ["/bin/bash", "-c", args["command"]], stdin=subprocess.DEVNULL, stdout=sys.stderr
+        ) as shell:
+            while shell.poll() is None:
+                server.handle_request()
+            status = shell.returncode
     warning = snapshot()
     peak = None
     with contextlib.suppress(OSError, ValueError):

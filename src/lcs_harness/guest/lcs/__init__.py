@@ -12,24 +12,22 @@ Windows and accepts keys only while this shell command is running.
 """
 
 import json as _json
-import os as _os
-import threading as _threading
-
-_lock = _threading.Lock()
+import socket as _socket
+import sys as _sys
 
 
 def _call(method, **arguments):
-    with _lock:
-        if "LCS_IN" not in _os.environ:
-            raise RuntimeError("Game calls need the campaign shell")
-        request = _json.dumps({"op": method, "args": arguments}, ensure_ascii=False, allow_nan=False)
-        with _os.fdopen(int(_os.environ["LCS_OUT"]), "wb", closefd=False) as write:
-            write.write(request.encode() + b"\n")
-        with _os.fdopen(int(_os.environ["LCS_IN"]), "rb", closefd=False) as read:
-            result = _json.loads(read.readline())
-        if "error" in result:
-            raise RuntimeError(result["error"])
-        return result["value"]
+    if _sys.platform != "linux":
+        raise RuntimeError("Use the lcs package in the campaign shell")
+    request = _json.dumps({"op": method, "args": arguments}, ensure_ascii=False, allow_nan=False)
+    with _socket.socket(_socket.AF_UNIX) as channel:
+        channel.connect("/tmp/lcs.sock")
+        channel.sendall(request.encode() + b"\n")
+        with channel.makefile("rb") as reply:
+            result = _json.loads(reply.readline())
+    if "error" in result:
+        raise RuntimeError(result["error"])
+    return result["value"]
 
 
 def grid(at=None):

@@ -70,7 +70,7 @@ print(memory("list", query="docs/"))
 | `play(keys, guard=None, *, after=None, checks=(), inspect=(), stop_on=(), details=False)` | Press one key or a list through the normal, journaled game interface. Returns text or, with `details=True`, the batch result including inspection and event IDs. Interrupted calls raise an exception and suppress further input for the command. |
 | `memory(action, **kwargs)` | The same note, document, receipt and search actions as the [memory tool](agent.md#durable-notes). |
 
-See `python -c 'import lcs; help(lcs)'` for the installed API. The bridge uses dedicated file descriptors. Python subprocesses that close inherited descriptors can run normal tests but need to keep `LCS_IN` and `LCS_OUT` open to call the live API. Use a single process at a time for game calls.
+See `python -c 'import lcs; help(lcs)'` for the installed API. A container-local Unix socket lets ordinary Python subprocesses use the same API. Game calls are serialized. Use one writer to avoid competing keyboard sequences.
 
 ## Events and control
 

@@ -191,14 +191,19 @@ def action():
 PY
 echo private > state
 python -c 'from demo import action; print(action())'
+python - <<'PY'
+import subprocess,sys
+p=subprocess.run([sys.executable, "-c", "from lcs import screen; print(screen())"],capture_output=True,text=True)
+assert p.returncode == 0 and "key=b" in p.stdout, p.stderr
+PY
 """
         ).invoke(session, stop)
-        assert first.get("exit_code") == 0, first
+        volumes.add(session.store.get("volume"))
+        assert first.get("exit_code") == 0, first["output"]
         assert first["sent"] == 2 and "done" in first["output"]
         assert str(cfg.memory_mib * 1048576) in first["output"]
         assert 0 < first["peak_bytes"] < cfg.memory_mib * 1048576
         db = session.store
-        volumes.add(db.get("volume"))
         db.close()
         db = Store(db.directory)
         session.store = db
