@@ -85,14 +85,15 @@ async def remove(config: Workspace, name: str) -> None:
         await process.wait()
 
 
-async def inspect(config: Workspace) -> str:
+async def inspect(config: Workspace, *, volume: str = "") -> str:
+    target = ("volume", "{{.Name}}", volume) if volume else ("image", "{{.Id}}", image())
     process = await asyncio.create_subprocess_exec(
         *config.docker(),
-        "image",
+        target[0],
         "inspect",
         "--format",
-        "{{.Id}}",
-        image(),
+        target[1],
+        target[2],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
     )
@@ -102,6 +103,10 @@ async def inspect(config: Workspace) -> str:
         process.kill()
         await process.wait()
         raise
+    if volume and (process.returncode or out.decode().strip() != volume):
+        raise ValueError(
+            "Campaign volume unavailable. Check the configured Docker Engine and restore the volume if needed."
+        )
     if process.returncode:
         raise ValueError(f"{err.decode(errors='replace').strip()} Run the workspace build command.")
     return out.decode().strip()

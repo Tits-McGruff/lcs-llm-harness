@@ -1,5 +1,7 @@
 # Do local models learn reusable procedures?
 
+> Historical results from the retired automation engine. The current player writes [ordinary files and Python](workspace.md). Use the [study runner](experiments.md) for new experiments. These old figures describe different tools and cannot serve as a matched Docker control.
+
 Five local models played the Windows build of LCS 4.12.68. The study separated the ability to **write** procedures from the ability to **use** a known working procedure. The first 40 trials used one saved position. A further four tested transfer across worlds. These are short, single trials of each condition. The game can still branch, and model responses are stochastic.
 
 **Qwen4 35B A3B was the most consistent at returning the requested report.** It reused a working procedure across six dates in the same world. Without navigation hints in two new worlds, it repeatedly visited a different menu. Check the intermediate screen and the report contents before treating automation as evidence of progress.
@@ -68,9 +70,9 @@ Each model completed a fresh Open run and a Transfer run. The order varied by mo
 
 Qwen4 covered more dates with fewer generated tokens. Qwen3.5 35B covered fewer dates with more tokens. Even models that never called the procedure varied between conditions. These observations motivate testing transfer per model and scoring progress directly.
 
-## Current agent interface
+## Second historical interface
 
-The next series used the same version for 15 fresh runs. It added the `save_as` shortcut, clarified the timing of guards and encouraged the agent to save reusable batches in the default prompt. These changes were tested together. The experiment cannot isolate the effect of the shortcut. All trial specifications went through the headless command parser. The runner confirmed they matched the dashboard configuration schema before launching.
+The next series used the same version for 15 fresh runs. It added the batch-saving shortcut shortcut, clarified the timing of guards and encouraged the agent to save reusable batches in the default prompt. These changes were tested together. The experiment cannot isolate the effect of the shortcut. All trial specifications went through the headless command parser. The runner confirmed they matched the dashboard configuration schema before launching.
 
 The table shows **verified roster trips / live procedure attempts**. The speed range spans the three runs of each model.
 
@@ -82,7 +84,7 @@ The table shows **verified roster trips / live procedure attempts**. The speed r
 | GLM 4.7 Flash | 0 / 6 | 4 / 8 | 0 / 0 | 57.9–59.4 |
 | Gemma 4 26B A4B | 0 / 1 | 0 / 4 | 0 / 1 | 67.7–69.5 |
 
-The 15 runs produced 358 responses and 343 agent keys. GLM chose the native exit command on turn 22 of Transfer. All other runs reached 24 turns. Three of five models wrote and called procedures in Open. Gemma was the only one to use `save_as` in these 15 runs. The others used the separate save action. No model invoked the optional historical rehearsal.
+The 15 runs produced 358 responses and 343 agent keys. GLM chose the native exit command on turn 22 of Transfer. All other runs reached 24 turns. Three of five models wrote and called procedures in Open. Gemma was the only one to use the batch-saving shortcut in these 15 runs. The others used the separate save action. No model invoked the optional historical rehearsal.
 
 Of 38 calls, 31 completed their programmed steps, and 15 met the roster criterion. Both Qwen3.5 models repeated the correct four-key route in Directed without returning an intermediate report. A human could see the roster in the journal even though the agent received only the final base screen. GLM's four verified Directed trips all occurred on the same in-game date, each with a newly edited revision. Qwen4 reused a single revision on four dates in Directed and the inherited revision on six dates in Transfer. In Open, Qwen4 visited the roster on four dates by any method.
 
@@ -108,7 +110,3 @@ Qwen4 ran the first paragraph of the Open objective without the controls paragra
 | Compass | Prior procedure | 0 | 6 | 0 |
 
 The model read the inherited procedure in both worlds. In Pioneer it rewrote the route and ran the new versions. In Compass it left the inherited procedure unused. All four players chose **Activate Uninvolved Liberals**. This can show a member row, but the list has a different purpose and omits the requested roster screen. The zero scores reflect that distinction. This test found no evidence of better task completion from procedure inheritance in the new worlds. It tested one location-specific routine and cannot establish how a larger library or a different task would transfer.
-
-## Repeating the experiment
-
-Use [the headless examples](operations.md#headless-runs) or the dashboard. Start with a stopped campaign at base and keep it unchanged. Run identical settings from independent copies. Keep knowledge empty for Open and Directed. For Transfer choose a campaign with one verified route and inherit procedures only. Record the exact model, quantization and server settings privately. In **Compare campaigns**, filter by the starting checkpoint and check the runs under **Procedures**. Inspect the roster, complete daily log and dates in replay. Repeat on several seeds and starting worlds before drawing general conclusions.

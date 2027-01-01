@@ -85,6 +85,8 @@ def compact(result: Data) -> Data:
         for k in (
             "reason",
             "active_seconds",
+            "wall_seconds",
+            "prefill",
             "stats",
             "last_observed",
             "milestones",
@@ -156,6 +158,14 @@ class Trial:
             spec = NewCampaign(config=Experiment.model_validate(experiment), **values)
             self.c = registry.create(spec)
             self.save(id=self.c.id, state="ready", attempts=0, active=0.0, recoveries=0)
+        mode = self.c.store.get("mode", {})
+        if source := mode.get("checkpoint_from"):
+            # A later save of the parent must not silently change a matched experiment.
+            pin = root / ("source-" + digest([source, mode.get("checkpoint_at")]) + ".json")
+            start = {"checkpoint": mode["checkpoint_sha256"]}
+            if pin.exists() and load(pin) != start:
+                raise ValueError("Source save changed during the study. Use the archived checkpoint in a new plan.")
+            durable(pin, start)
         self.permit = asyncio.Event()
         self.c.study_gate = self.permit
         if not self.c.store.get("study_hold", self.info["state"] == "operator"):

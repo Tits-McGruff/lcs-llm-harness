@@ -194,7 +194,7 @@ class Store:
         self,
         *,
         query: str = "",
-        kind: str = "",
+        kind: str | tuple[str, ...] = "",
         before: int | None = None,
         after: int = 0,
         limit: int = 50,
@@ -213,7 +213,10 @@ class Store:
             sql += "WHERE "
         sql += "e.id>? AND e.id<? "
         args.extend([after, before if before is not None else self.last_id + 1])
-        if kind:
+        if isinstance(kind, tuple):
+            sql += "AND e.kind IN (" + ",".join("?" for _ in kind) + ") "
+            args.extend(kind)
+        elif kind:
             sql += "AND e.kind=? "
             args.append(kind)
         if activity:

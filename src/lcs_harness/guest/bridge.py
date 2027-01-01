@@ -9,6 +9,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+if sys.platform == "linux":
+    import fcntl
+
 
 def send(**packet):
     print(json.dumps(packet, ensure_ascii=False), flush=True)
@@ -71,7 +74,15 @@ def snapshot():
 
 
 def main():
+    if sys.platform != "linux":
+        sys.exit("Run the workspace bridge inside its Linux container.")
     args = json.loads(sys.stdin.buffer.readline())
+    # A command from a disconnected host may still be winding down.
+    folder = os.open(".", os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(folder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        sys.exit("Previous workspace command is still running. Check its effects before continuing.")
     seed(args["seed"])
     send(op="ready")
     source, target = os.dup(0), os.dup(1)

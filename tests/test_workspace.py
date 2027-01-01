@@ -113,6 +113,9 @@ async def test_trigger_consumes_before_dispatch_and_stops_on_failure(session: Se
     await agent.fire()
     await agent.fire()
     assert count == 1
+    await session.press("a", "agent")
+    await agent.fire()
+    assert count == 1
     await session.press("b", "agent")
     await agent.fire()
     assert count == 2 and not session.store.get("triggers")
@@ -122,7 +125,13 @@ async def test_trigger_consumes_before_dispatch_and_stops_on_failure(session: Se
 
 def test_only_intended_history_reaches_player(store: Store):
     store.record("backend", {"settings": {"internal": "EXCLUDED"}})
-    assert Memory(action="history", query="EXCLUDED").run(store)["matches"] == []
+    for kind in ("", "backend"):
+        assert Memory(action="history", kind=kind, query="EXCLUDED").run(store) == {"matches": [], "older_than": None}
+    store.put("note", "public", "needle")
+    for _ in range(20):
+        store.record("backend", {"settings": {"internal": "needle"}})
+    hits = Memory(action="history", query="needle").run(store)
+    assert [m["kind"] for m in hits["matches"]] == ["note"]
     add_document(store, "guide", "Provided material")
     assert Memory(action="read", name="docs/guide/001").run(store)["text"] == "Provided material"
 
@@ -212,8 +221,37 @@ python -c 'from demo import action; print(action())'
         assert "interrupted" in await asyncio.wait_for(pause, 10)
         final = await Shell(command="test ! -e late && cat state").invoke(session, asyncio.Event())
         assert "private" in final["output"] and final["exit_code"] == 0
+        # Simulate pointing the journal at the wrong daemon. Never create a replacement.
+        import uuid
+
+        absent = "lcs-work-" + uuid.uuid4().hex
+        db.record("workspace", {}, state={"volume": absent})
+        check = await Shell(command="echo started").invoke(session, asyncio.Event())
+        assert "volume unavailable" in check["interrupted"] and "started" not in check["output"]
+        assert db.item("file", "state")["text"] == "private\n"
     finally:
         await r.close()
         for name in volumes:
             if name and name.startswith("lcs-work-"):
                 subprocess.run([*cfg.docker(), "volume", "rm", name], check=True, timeout=20)
+
+
+async def test_failed_shell_stops_planned_input(session: Session, settings: Settings, monkeypatch):
+    agent = Agent(session, settings.profile("llama.cpp"))
+
+    async def invoke(spec, game, stop):
+        return {"exit_code": 1, "output": "NameError"}
+
+    monkeypatch.setattr(Shell, "invoke", invoke)
+    await agent.act(
+        {
+            "calls": [
+                {"id": "a", "name": "shell", "arguments": encode({"command": "python bad.py"})},
+                {"id": "b", "name": "play", "arguments": encode({"keys": ["a"]})},
+            ],
+            "finish": "tool_calls",
+            "content": "",
+        }
+    )
+    assert not session.store.latest("input")
+    assert "Shell exited" in (session.store.latest("result") or {})["body"]["output"]["skipped"]

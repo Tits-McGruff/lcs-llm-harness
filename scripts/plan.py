@@ -32,13 +32,16 @@ def plan(args: argparse.Namespace) -> Study:
     arms: list[Arm] = []
     labels = set()
     for model in args.models:
-        label, _, effort = model.partition(":")
+        key, _, endpoint_id = model.partition("=")
+        label, _, effort = key.partition(":")
+        if endpoint_id and args.native:
+            raise ValueError("Native aliases already select the pinned weights")
         if label in labels:
             raise ValueError("Give each model a unique label")
         labels.add(label)
         config = dict(
             name="trial",
-            model=label,
+            model=endpoint_id or label,
             profile=args.profile,
             reasoning=effort or "on",
             prompt_mode="neutral",
@@ -63,6 +66,7 @@ def plan(args: argparse.Namespace) -> Study:
             campaign = NewCampaign(
                 config=Experiment.model_validate(config | dict(objective=objective, **options)),
                 checkpoint_from=world or args.checkpoint,
+                checkpoint_at=args.successor_at if world else args.checkpoint_at,
                 manual=args.manual,
                 inherit_knowledge=knowledge,
                 inherit_software=software,
@@ -123,7 +127,7 @@ def main():
         "--models",
         nargs="+",
         required=True,
-        help="Short model aliases, optionally followed by :on, :off or :medium etc.",
+        help="Aliases with optional :effort and endpoint mapping, e.g. test:medium=vendor/model:tag",
     )
     cli.add_argument(
         "--native", action="store_true", help="Resolve aliases using the optional local benchmark adapter."
@@ -131,6 +135,8 @@ def main():
     cli.add_argument("--profile", default="llama.cpp")
     cli.add_argument("--manual", action="store_true")
     cli.add_argument("--checkpoint", required=True, help="Stopped campaign with one native save")
+    cli.add_argument("--checkpoint-at", type=int, help="Pin a specific archived checkpoint event")
+    cli.add_argument("--successor-at", type=int, help="Pin the second world's checkpoint event")
     cli.add_argument("--successor", help="Second starting world for the audit")
     cli.add_argument("--library", help="Parent campaign with transferable notes or software")
     cli.add_argument("--seeds", nargs="+", type=int, default=[101, 202])
@@ -145,6 +151,8 @@ def main():
     cli.add_argument("--max-tokens", type=int, default=6144)
     cli.add_argument("--temperature", type=float, default=0.4)
     args = cli.parse_args()
+    if args.successor_at and not args.successor:
+        cli.error("--successor-at requires --successor")
     study = plan(args)
     args.file.parent.mkdir(parents=True, exist_ok=True)
     with args.file.open("x", encoding="utf-8") as f:

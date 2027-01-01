@@ -5,6 +5,7 @@ import asyncio
 import importlib
 import json
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +23,23 @@ def adapter(filename: Path) -> tuple[Any, Data]:
     return importlib.import_module("agent_workload"), setup
 
 
+def run_when_idle(native: Any, setup: Data, model: Data, folder: Path, operation: Any, wait: int) -> Data:
+    deadline = time.monotonic() + wait
+    while True:
+        try:
+            return native.run_case(setup["config"], model, folder, operation)
+        except RuntimeError as exc:
+            if type(exc).__name__ != "Busy":
+                raise
+            native.write_json(folder / "status.json", {"state": "waiting for lease"})
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                # Never cache temporary contention as a model failure.
+                raise SystemExit("GPU lease unavailable. Rerun the same command to continue.") from exc
+            time.sleep(min(45, remaining))
+            native.write_json(folder / "status.json", {"state": "loading"})
+
+
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--native", type=Path, required=True, help="Trusted native adapter settings")
@@ -30,10 +48,15 @@ def main():
     cli.add_argument("--tokens", type=int, default=1536)
     cli.add_argument("--repeats", type=int, default=1)
     cli.add_argument("--timeout", type=int, default=120)
+    cli.add_argument("--lease-wait", type=int, default=3600, help="Retry GPU contention for this many seconds per case")
     cli.add_argument("aliases", nargs="+")
     args = cli.parse_args()
+    if args.repeats < 1 or args.lease_wait < 0 or args.timeout <= 0 or args.tokens <= 0:
+        cli.error("Provide positive budgets and a nonnegative lease wait")
     native, setup = adapter(args.native)
+    args.output.mkdir(parents=True, exist_ok=True)
     for alias in args.aliases:
+        native.write_json(args.output / "status.json", {"state": "running", "model": alias})
         model = setup["models"][alias]
         folder = args.output / alias
         case = {
@@ -85,7 +108,7 @@ def main():
 
         summary: Data
         try:
-            row = native.run_case(setup["config"], model, folder, operation)
+            row = run_when_idle(native, setup, model, folder, operation, args.lease_wait)
             summary = {
                 k: row.get(k) for k in ("error", "load_s", "min_free_vram_mib", "total_seconds", "resource_limit_hit")
             }
@@ -107,6 +130,7 @@ def main():
             ),
             flush=True,
         )
+    native.write_json(args.output / "status.json", {"state": "finished", "models": args.aliases})
 
 
 if __name__ == "__main__":

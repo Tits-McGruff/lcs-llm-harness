@@ -238,6 +238,10 @@ class Agent:
                         handoff = output["handoff"]
                     if "interrupted" in output:
                         interrupted = output["interrupted"]
+                    elif name == "shell" and output.get("exit_code"):
+                        interrupted = (
+                            f"Shell exited with status {output['exit_code']}. Inspect output before continuing."
+                        )
             except (ValueError, TypeError, RecursionError) as exc:
                 interrupted = clip(str(exc), 800)
                 output = {"error": interrupted}
@@ -332,8 +336,12 @@ class Agent:
                     self.window.messages.append(user("Display changed\n" + self.session.screen.describe()))
                 if turns and not self.window.restart and not self.window.delivery.pages:
                     last = self.store.latest("result")
-                    if last and not any(
-                        key in last["body"]["output"] for key in ("interrupted", "error", "skipped", "handoff")
+                    if (
+                        last
+                        and not last["body"]["output"].get("exit_code")
+                        and not any(
+                            key in last["body"]["output"] for key in ("interrupted", "error", "skipped", "handoff")
+                        )
                     ):
                         await self.fire()
                 if reason := self.boundary():

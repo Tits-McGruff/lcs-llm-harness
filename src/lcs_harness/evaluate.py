@@ -33,16 +33,26 @@ def audit_evidence(command: Data, result: Data, end: int) -> Data | None:
         or not names
     ):
         return None
-    output = result.get("output", "").casefold().replace(",", "")
-    funds = bool(
-        re.search(r"(?:money|funds|cash|balance|budget|\$)[^\d\n-]{0,22}" + str(base["money"]) + r"\b", output)
-    )
-    count = bool(
-        re.search(r"(?:active|members|count|total|roster)[^\d\n]{0,24}" + str(review["active"]) + r"\b", output)
-    )
-    matches = all(re.search(r"(?<!\w)" + re.escape(name.casefold()) + r"(?!\w)", output) for name in names)
+
+    def match(text: str) -> tuple[bool, bool, bool]:
+        output = text.casefold().replace(",", "")
+        funds = bool(
+            re.search(r"(?:money|funds|cash|balance|budget|\$)[^\d\n-]{0,22}" + str(base["money"]) + r"\b", output)
+        )
+        count = bool(
+            re.search(
+                r"(?<!\w)(?:active|members|count|total|roster)[^\d\n-]{0,24}" + str(review["active"]) + r"\b", output
+            )
+        )
+        names_found = all(re.search(r"(?<!\w)" + re.escape(name.casefold()) + r"(?!\w)", output) for name in names)
+        return funds, count, names_found
+
+    funds, count, matches = match(result.get("output", ""))
+    records = [event for event, text in command.get("records", []) if base["date"] in text and all(match(text))]
     return {
         "execution": end,
+        "record_events": records,
+        "sha256": command.get("sha256"),
         "date": base["date"],
         "money": base["money"],
         "active": review["active"],
@@ -72,8 +82,29 @@ def report(path: Path, *, interval: int = 50, verify: bool = True) -> Data:
         return score(rows, interval, verify)
 
 
+def prefill(phases: dict[str, Counter], phase: str, usage: Data) -> None:
+    """Group only measured usage. Cold starts and warm resets have different costs."""
+    bucket = phases.setdefault(phase, Counter())
+    bucket["responses"] += 1
+    if usage.get("cache_reported"):
+        bucket["cache_reports"] += 1
+        bucket["prompt"] += usage["prompt"]
+        bucket["cached"] += usage["cached"]
+    if usage.get("evaluated") is not None:
+        bucket["prefills"] += 1
+        bucket["evaluated"] += usage["evaluated"]
+        bucket["prefill_seconds"] += usage.get("prompt_seconds", 0)
+    if usage.get("first_token_seconds") is not None:
+        bucket["timed"] += 1
+        bucket["first_token_seconds"] += usage["first_token_seconds"]
+
+
 def score(rows: Any, interval: int, verify: bool) -> Data:
     stats: Counter = Counter()
+    phases: dict[str, Counter] = {}
+    phase = "initial"
+    trial_at = None
+    at = 0.0
     milestones: dict[str, Data] = {}
     points: list[Data] = []
     windows: list[Data] = []
@@ -127,6 +158,9 @@ def score(rows: Any, interval: int, verify: bool) -> Data:
                     "output_tokens": delta["completion"],
                     "prompt_tokens": delta["prompt"],
                     "cached": delta["cached"],
+                    "prefill_seconds": round(delta["prompt_seconds"], 3),
+                    "evaluated": delta["evaluated"],
+                    "completion_seconds": round(delta["generation_seconds"], 3),
                     "new_milestones": list(milestones)[sum(w["count"] for w in windows) :],
                     "count": len(milestones) - sum(w["count"] for w in windows),
                     "active": last.get("active"),
@@ -165,9 +199,12 @@ def score(rows: Any, interval: int, verify: bool) -> Data:
             )
         elif kind == "trial":
             episode = d
+            trial_at = at
         elif kind == "start_grid":
             first_grid = d["grid"]
         elif kind == "backend":
+            if stats["turns"]:
+                phase = "backend_restart"
             run = d
             backend_runs.append(
                 {
@@ -199,6 +236,8 @@ def score(rows: Any, interval: int, verify: bool) -> Data:
             stats["reasoning_turns"] += bool(d.get("reasoning"))
             stats["length"] += d["finish"] == "length"
             u = d["usage"]
+            prefill(phases, phase, u)
+            phase = "steady"
             for k in (
                 "prompt",
                 "completion",
@@ -217,6 +256,9 @@ def score(rows: Any, interval: int, verify: bool) -> Data:
             if u.get("evaluated") is not None:
                 stats["evaluated"] += u["evaluated"]
                 stats["measured_prefills"] += 1
+        elif kind == "partial":
+            stats["partial_responses"] += 1
+            stats["partial_chars"] += sum(len(d.get(k) or "") for k in ("content", "reasoning", "call"))
         elif kind == "input":
             if d["origin"] == "operator":
                 stats["manual"] += 1
@@ -283,6 +325,8 @@ def score(rows: Any, interval: int, verify: bool) -> Data:
                 gap = seq
                 last = {}
         elif kind == "compaction":
+            if phase == "steady":
+                phase = "after_reset"
             stats["resets"] += 1
             stats["reset_" + d["reason"]] += 1
         elif kind in {"loop", "retry", "error", "interruption"}:
@@ -296,19 +340,21 @@ def score(rows: Any, interval: int, verify: bool) -> Data:
                 if key.endswith((".py", ".sh")):
                     stats["source_edits" if key in entries else "source_files"] += 1
             if d["value"]:
-                entries[key] = (seq, d.get("source", ""))
+                entries[key] = (seq, d.get("source", ""), d["value"].get("sha256"))
+                if command and not key.startswith("software/") and (text := d["value"].get("text")):
+                    command["records"].append((seq, text))
             else:
                 entries.pop(key, None)
         elif kind == "command":
-            command = {"id": seq, "screens": [preceding] if preceding.get("view") == "base" else []}
+            command = {"id": seq, "records": [], "screens": [preceding] if preceding.get("view") == "base" else []}
             # Attribute only direct invocations of an already journalled file.
             invoke = re.fullmatch(
                 r"\s*(?:(?:python(?:3(?:\.\d+)?)?|bash|sh)(?:\s+-[BuI]+)?\s+)?(?:/workspace/|\./)?([\w./-]+\.(?:py|sh))(?:\s+[^\n;&|<>]*)?\s*",
                 re.sub(r"^\s*cd\s+/workspace/?\s*&&\s*", "", d["command"]).split("&&", 1)[0],
             )
             if invoke and invoke[1] in entries:
-                rev, source = entries[invoke[1]]
-                command.update(file=invoke[1], revision=rev, inherited=source.startswith("from "))
+                rev, source, sha = entries[invoke[1]]
+                command.update(file=invoke[1], revision=rev, sha256=sha, inherited=source.startswith("from "))
         elif kind == "execution":
             stats["commands"] += 1
             stats["command_keys"] += d.get("sent", 0)
@@ -320,7 +366,7 @@ def score(rows: Any, interval: int, verify: bool) -> Data:
             if command and command["id"] == d["command"]:
                 if rev := command.get("revision"):
                     software_runs.append(
-                        {k: command[k] for k in ("file", "revision", "inherited")}
+                        {k: command[k] for k in ("file", "revision", "inherited", "sha256")}
                         | {"event": seq, "ok": bool(ok), "sent": d.get("sent", 0)}
                     )
                     if ok:
@@ -331,6 +377,8 @@ def score(rows: Any, interval: int, verify: bool) -> Data:
                 if audit := audit_evidence(command, d, seq):
                     audits.append(audit)
                     if audit["complete"]:
+                        if audit["record_events"]:
+                            stats["corroborated_records"] += 1
                         dates_audited.add(audit["date"])
                         stats["audit_days"] = len(dates_audited)
             command = {}
@@ -388,6 +436,16 @@ def score(rows: Any, interval: int, verify: bool) -> Data:
 
     return {
         "created": metadata,
+        "wall_seconds": round(at - trial_at, 3) if trial_at is not None else None,
+        "prefill": {
+            label: {
+                **c,
+                "cache_fraction": round(c["cached"] / c["prompt"], 4) if c["prompt"] else None,
+                "mean_evaluated": round(c["evaluated"] / c["prefills"], 1) if c["prefills"] else None,
+                "mean_first_token": round(c["first_token_seconds"] / c["timed"], 3) if c["timed"] else None,
+            }
+            for label, c in phases.items()
+        },
         "trial": episode,
         "backend": run,
         "backend_runs": backend_runs,

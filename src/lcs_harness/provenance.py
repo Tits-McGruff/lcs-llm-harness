@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import subprocess
+from functools import cache
 from importlib.metadata import version
 from pathlib import Path
 from typing import Any
@@ -17,6 +18,7 @@ from .store import Data
 from .tools import TOOLS
 
 
+@cache
 def build() -> Data:
     source = Path(__file__).parent
     root = source.parents[1]
@@ -28,6 +30,11 @@ def build() -> Data:
         ),
     }
     if (root / ".git").exists() and (root / "src" / "lcs_harness").resolve() == source.resolve():
+        result["runners"] = {
+            name: hashlib.sha256(path.read_bytes()).hexdigest()
+            for name in ("study.py", "plan.py", "qualify.py")
+            if (path := root / "scripts" / name).exists()
+        }
         try:
 
             def git(*args: str) -> str:

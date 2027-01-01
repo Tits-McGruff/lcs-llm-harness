@@ -35,10 +35,16 @@ def selected(store: Store, at: int) -> tuple[Path, str]:
     files = checkpoint["body"].get("archived", {})
     if checkpoint["kind"] != "checkpoint" or len(files) != 1:
         raise ValueError("Choose a checkpoint event with one archived native save")
+    return archived(store.directory, files)
+
+
+def archived(directory: Path, files: Data) -> tuple[Path, str]:
+    if len(files) != 1:
+        raise ValueError("Expected one native save")
     name, digest = next(iter(files.items()))
     if Path(name).name != name or not name.lower().endswith(".dat") or not re.fullmatch("[0-9a-f]{64}", digest):
         raise ValueError("Invalid checkpoint entry")
-    path = store.directory / "checkpoints" / digest
+    path = directory / "checkpoints" / digest
     if path.is_symlink() or not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
         raise ValueError("Missing or changed checkpoint")
     return path, name

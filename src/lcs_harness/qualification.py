@@ -58,19 +58,27 @@ async def template(profile: Profile, config: Experiment) -> Data:
             "capabilities": props.get("chat_template_caps"),
             "renders": {},
         }
-        for field in ("omit", "reasoning_content", "reasoning"):
+        for field, with_user in (
+            ("omit", False),
+            ("reasoning_content", False),
+            ("reasoning", False),
+            ("reasoning_content", True),
+        ):
+            label = field + ("_then_user" if with_user else "")
             messages = [{**m} for m in MESSAGES]
             messages[1].pop("reasoning_content")
             if field != "omit":
                 messages[1][field] = MARKER
+            if with_user:
+                messages.append({"role": "user", "content": "Continue."})
             p = parameters(config, profile)
             request = {"model": config.model, "messages": messages, "tools": p["tools"], **p["extra_body"]}
             response = await client.post("/apply-template", json=request)
             if not response.is_success:
-                result["renders"][field] = {"http": response.status_code}
+                result["renders"][label] = {"http": response.status_code}
                 continue
             rendered = response.json()["prompt"]
-            result["renders"][field] = {
+            result["renders"][label] = {
                 "reasoning_visible": MARKER in rendered,
                 "receipt_visible": "Active members: 3" in rendered,
                 "rendered_bytes": len(rendered.encode()),

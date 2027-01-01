@@ -45,6 +45,8 @@ class File(Strict):
     base64: str | None = None
 
     def checked(self) -> Data:
+        if self.text is not None and self.base64 is not None:
+            raise ValueError("Expected a single workspace file encoding")
         value = self.model_dump(exclude_none=True)
         if self.text is not None or self.base64 is not None:
             data = self.text.encode() if self.text is not None else base64.b64decode(self.base64 or "", validate=True)
@@ -206,6 +208,14 @@ class Command:
 
     async def run(self) -> Data:
         config = self.game.workspace
+        # Docker would silently create an empty replacement on a different engine.
+        if self.db.get("volume"):
+            try:
+                await docker.inspect(config, volume=self.volume)
+            except ValueError as exc:
+                return {"interrupted": str(exc)}
+            if self.stop.is_set():
+                return {"interrupted": "Stopped before launch"}
         process = await asyncio.create_subprocess_exec(
             *docker.command(config, self.name, self.volume),
             stdin=asyncio.subprocess.PIPE,
@@ -321,6 +331,8 @@ def trigger(session: Session) -> tuple[str, Shell] | None:
     rules = session.store.get("triggers", {})
     for name, rule in list(rules.items()):
         if rule["after"] >= session.frame_id or rule["when"].casefold() not in session.screen.text.casefold():
+            continue
+        if rule["after"] and observation(session, rule["after"]) == session.screen:
             continue
         rule["remaining"] -= 1
         rule["after"] = session.frame_id

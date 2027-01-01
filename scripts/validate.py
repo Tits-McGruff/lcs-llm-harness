@@ -58,6 +58,7 @@ def main() -> None:
     check("ruff", "check", ".")
     check("ruff", "format", "--check", ".")
     check("ty", "check")
+    check("ty", "check", "--python-platform", "linux", "--python-version", "3.14", "src/lcs_harness/guest")
     if args.docker:
         run(env / ("python.exe" if sys.platform == "win32" else "python"), "-m", "lcs_harness", "workspace")
         os.environ["LCS_TEST_DOCKER"] = "1"

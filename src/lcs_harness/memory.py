@@ -9,6 +9,20 @@ from .config import Strict
 from .store import Data, Store, encode
 
 SCRATCH = "scratchpad"
+PLAYER_HISTORY = (
+    "screen",
+    "assistant",
+    "message",
+    "tool",
+    "result",
+    "note",
+    "document",
+    "file",
+    "partial",
+    "execution",
+    "input",
+    "compaction",
+)
 
 
 def valid_name(name: str) -> str:
@@ -53,7 +67,11 @@ class Memory(Strict):
         if self.action in ("history", "search") and not self.query.strip():
             raise ValueError("Supply a query")
         if self.action == "history":
-            hits = store.events(query=self.query, kind=self.kind, before=self.offset or None, limit=12)
+            if self.kind and self.kind not in PLAYER_HISTORY:
+                return {"matches": [], "older_than": None}
+            hits = store.events(
+                query=self.query, kind=self.kind or PLAYER_HISTORY, before=self.offset or None, limit=12
+            )
             snippets = []
             for event in hits:
                 body = event["body"]
@@ -61,19 +79,6 @@ class Memory(Strict):
                     text = "\n".join(body["screen"]["lines"])
                 elif event["kind"] == "assistant":
                     text = body["content"] + " " + encode(body["calls"])
-                elif event["kind"] not in {
-                    "message",
-                    "tool",
-                    "result",
-                    "note",
-                    "document",
-                    "file",
-                    "partial",
-                    "execution",
-                    "input",
-                    "compaction",
-                }:
-                    continue
                 elif event["kind"] == "partial":
                     text = body.get("content", "") + " " + body.get("call", "")
                 else:

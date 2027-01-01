@@ -129,3 +129,34 @@ async def test_headless_create_and_resume_use_the_same_journal(settings: Setting
         assert run.reason == "Reached 3 turns in this run."
     finally:
         await reg.close()
+
+
+def test_second_launch_checks_only_configured_loopback(settings: Settings, tmp_path: Path, monkeypatch):
+    import httpx
+    from filelock import FileLock
+
+    from lcs_harness import cli
+
+    settings.data_dir.mkdir(exist_ok=True, parents=True)
+    monkeypatch.setenv("LCS_HARNESS_TOKEN", "fixture")
+    monkeypatch.setattr(cli, "STATIC", tmp_path)
+    (tmp_path / "app.js").touch()
+    settings.dashboard.host = "0.0.0.0"
+    settings.dashboard.port = 18765
+    opened = []
+    checked = []
+    monkeypatch.setattr(cli.webbrowser, "open", opened.append)
+
+    def existing(self, url, *, headers):
+        checked.append((url, headers["Authorization"]))
+        return httpx.Response(200, json={"profiles": ["local"]})
+
+    monkeypatch.setattr(httpx.Client, "get", existing)
+    with FileLock(settings.data_dir / ".server.lock"):
+        for options in (["--open", "--no-open"], ["--open"]):
+            cli.serve(settings, parser().parse_args(["serve", *options]))
+        for options in (["--port", "18766"], ["--host", "192.0.2.1"]):
+            with pytest.raises(ValueError, match="already running"):
+                cli.serve(settings, parser().parse_args(["serve", "--open", *options]))
+    assert opened == ["http://127.0.0.1:18765/#token=fixture"]
+    assert checked == [("http://127.0.0.1:18765/api/setup", "Bearer fixture")] * 2

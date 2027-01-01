@@ -74,11 +74,13 @@ def serve(settings: Settings, args: argparse.Namespace) -> None:
             stack.enter_context(FileLock(settings.data_dir / ".server.lock", timeout=0))
         except Timeout as exc:
             # Open a second browser tab only after verifying the existing service.
-            if args.open and not args.lan:
+            if not args.lan and browser_host == "127.0.0.1" and args.port == settings.dashboard.port:
                 with httpx.Client(trust_env=False, timeout=4) as client:
                     res = client.get(address + "/api/setup", headers={"Authorization": "Bearer " + token})
                     if res.is_success and res.json().get("profiles"):
-                        webbrowser.open(link)
+                        print(f"LCS Agent Lab is already running at {address}")
+                        if args.open:
+                            webbrowser.open(link)
                         return
             raise ValueError(
                 "Dashboard already running for this data directory. Stop it before changing addresses."
@@ -254,7 +256,7 @@ def parser() -> argparse.ArgumentParser:
     server.add_argument("--host", help="Override the dashboard IPv4 listening address")
     server.add_argument("--port", type=int, help="Override the dashboard port")
     server.add_argument("--lan", nargs="?", const="auto", metavar="IP", help="Also bind a private IPv4 interface")
-    server.add_argument("--open", action="store_true", help="Open the desktop browser")
+    server.add_argument("--open", action=argparse.BooleanOptionalAction, default=False, help="Open the desktop browser")
     commands.add_parser("workspace", help="Build the offline Python image for the local Docker Engine")
     check = commands.add_parser("doctor", help="Check files, local model discovery and storage")
     check.add_argument("--game", action="store_true", help="Launch a disposable game and test the keyboard")
