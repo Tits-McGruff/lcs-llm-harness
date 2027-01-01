@@ -33,6 +33,7 @@ Alternatively, set `LCS_GAME_DIR` in the launch environment and omit `game_dir`.
 | **Stop** | At base, sends the normal LCS save-and-quit command. At the title or save picker, exits. In another menu, pauses and offers manual control or explicit discard of unsaved play. |
 | **Replay** | Steps through observations, turns, tools, note edits, procedures, context resets, loop warnings, saves, guidance or individual events. Playback has its own cursor and speed. A live agent keeps running unless you pause it. |
 | **History** | Search phrases, filter event types, open an event to seek, expand the selected event for raw details or download the full NDJSON journal. |
+| **Procedures** | Inspect the agent's code and which revision it ran. Select a recent attempt to replay it, including interrupted attempts. |
 
 **Before a reboot, stop from base and check the native save.** The dashboard can reattach to a still-running game after a server restart. After a game or Windows restart only the game's own saves can restore gameplay. LCS normally autosaves between days. The journal preserves what happened after a checkpoint, including unsaved moves. It never blindly retypes those moves. Replay is read-only.
 
@@ -58,6 +59,7 @@ The totals show agent runtime, last and average generation speed, token use, win
 - [Endpoints, storage, diagnostics and recovery](docs/operations.md)
 - [Project layout, tests and installation from source](docs/development.md)
 - [Validation on the Windows build](docs/validation.md)
+- [How five local models used and inherited procedures](docs/procedure-study.md)
 
 ## License
 

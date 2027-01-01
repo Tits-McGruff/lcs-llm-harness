@@ -61,11 +61,29 @@ python -B scripts/launch.py run --name "Trial" --turns 60 --save-at-base
 python -B scripts/launch.py list
 python -B scripts/launch.py run --resume CAMPAIGN_ID --turns 60
 python -B scripts/launch.py run --name "Independent copy" --checkpoint-from CAMPAIGN_ID --turns 60
+python -B scripts/launch.py run --name "Transfer" --checkpoint-from SAVE_ID --inherit-from PLAYER_ID --inherit procedures --turns 60
 ```
 
 `run` owns the selected campaign until it exits. Use the dashboard instead for simultaneous control and live viewing. The optional `--save-at-base` requests the native exit at a normal turn limit if the player is at base. Otherwise the game stays open for reconnection. A resumed experiment keeps its settings. An explicit `--turns` updates the stored cap. Use `--turns 0` to remove it.
 
-Use `--checkpoint-from` to copy the single native save of a stopped campaign into a new one. This starts a separate recording and agent memory. The creation event stores the source ID and SHA-256 of the copied bytes. If the source game is resumed and saved again, later copies may have a different fingerprint. In the dashboard, choose notes, procedures and reference documents independently of the checkpoint.
+Use `--checkpoint-from` to copy the single native save of a stopped campaign into a new one. This starts a separate recording and agent memory. The creation event stores the source ID and SHA-256 of the copied bytes. If the source game is resumed and saved again, later copies may have a different fingerprint.
+
+Choose notes, procedures and reference documents independently of the checkpoint. Combine `--inherit-from PLAYER_ID` with `--inherit notes`, `--inherit procedures` or `--inherit both` to copy the corresponding library entries. Use `--manual` for the installed game manual or `--documents FILE` for a UTF-8 text reference. These options apply to new campaigns. To change an existing campaign's objective or inference settings, use the dashboard.
+
+For repeat trials use the same objective, context, generation budget, sampling options and delay. Replace the example checkpoint and model identifiers with values from the local dashboard.
+
+```powershell
+$options = @(
+    "--checkpoint-from", "SAVE_ID", "--profile", "llama.cpp",
+    "--objective", "Check the roster each morning and record changes.",
+    "--context", "12288", "--max-tokens", "1024", "--turns", "24",
+    "--reasoning", "off", "--temperature", "0.2", "--delay", "0.05"
+)
+python -B scripts/launch.py run @options --model MODEL_ID --name "Fresh library"
+python -B scripts/launch.py run @options --model MODEL_ID --name "Prior procedures" --inherit-from PLAYER_ID --inherit procedures
+```
+
+Other options include `--top-p` and `--system-prompt`. Keep private material out of command arguments and console logs. Inspect the final state of each copy and return to base to save any progress you want to keep.
 
 ## Diagnosing failures
 

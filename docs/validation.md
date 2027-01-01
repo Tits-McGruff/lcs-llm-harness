@@ -31,10 +31,14 @@ Relay spent its final 85 turns visiting known screens. Replaying the recorded gr
 
 Compass ran in two sessions of 96 turns each. The first session closed its registry and console reader. The second opened the journal, verified that the library was unchanged, reattached to the live game with an identical grid and continued. Five resets were voluntary, four were automatic, three were triggered by repetition and one followed the restart. The player issued 335 keys, including a 22-key batch, but did not run the inherited procedure. Later changes put procedure descriptions at the top of the memory index to improve discoverability.
 
+## Comparing local models
+
+The [procedure study](procedure-study.md) compares five local models starting from copies of the same native save. It tracks procedure creation, reuse, actual roster visits and generation cost separately.
+
 ## Other checks and limits
 
 - A full validation run passed 63 tests with 80% branch-aware coverage, Ruff, ty, TypeScript, Prettier, packaging and both dependency audits. An earlier native test recorded a founder exit, recovered and completed a save and reload. Coverage measures the test process and does not count the console bridge child.
 - A disposable instance bound to loopback and the auto-selected private IPv4 address on the game PC. Both listeners returned 401 without a code and served the same authenticated dashboard setup with a code. This checks local binding and authentication only. A phone's route to the PC and Windows firewall permissions still depend on the network.
-- The browser test exercises sign-in, campaign creation, the live stream, notes, two tool calls in one response, guidance, editing, manual keys, pause, resume, search, stepping through replay and stop. It checks five viewport sizes down to 350 × 680 in Chrome using a scripted model and terminal. A separate local preview used the pilot journals.
+- The browser test exercises sign-in, campaign creation, the live stream, notes, three tool calls in one response, procedure replay, guidance, editing, manual keys, pause, resume, search, comparison filters and stop. It checks five viewport sizes down to 350 × 680 in Chrome using a scripted model and terminal. A separate preview with copies of 21 real journals verified that replaying the first of four uses of an inherited procedure showed only the first attempt. Returning to the latest view showed all four again.
 - The launcher was exercised in a clean checkout, and the installed wheel separately ran the game diagnostic. The test suite uses HTTP fixtures for split reasoning tags, streamed tool arguments, non-streaming responses, usage accounting, cancellation and recovery.
 - Only the llama.cpp backend was used for live gameplay. Actual LM Studio and Ollama installations, a physical phone connection, a full Windows reboot and a complete winning campaign remain unverified.

@@ -122,6 +122,10 @@ The player can rehearse a stored procedure or a draft using exactly the same int
 
 Rehearsal returns the number of matched keys, captures, inspections, the last historical screen reached and the unchanged live screen. It sends zero keys. A key must match the next recorded input exactly and have an observation in the same batch. The first divergence, missing receipt, interruption, intervening redraw or process boundary stops the test. A successful rehearsal only describes the recorded sequence. Keep the live guards in place. The journal records the test request and outcome, while a draft leaves the procedure library untouched.
 
+### Review a procedure
+
+In **Procedures**, choose a saved procedure to see its definition and up to eight recent runs of that revision. The source distinguishes inherited procedures from those written in this campaign. Select an attempt to move replay to its result. Step back by screen to see the individual inputs. Select the revision number to see when it was written. The list respects the playhead, so a batch with no result yet stays marked **No result**. **Finished** means the procedure sent keys or collected a report and passed its checks. A completed run can still be strategically wrong.
+
 ## Context management
 
 The active conversation grows by complete assistant and tool rounds. The harness reserves the requested output budget, measures the latest provider-reported prompt when available and estimates subsequent growth. Estimates include tool schemas. A warning appears at 70% of the remaining input budget. At 91% the next request opens a fresh window. Either threshold can be crossed in one large tool reply. A provider overflow triggers one smaller rebuild before surfacing repeated failure.

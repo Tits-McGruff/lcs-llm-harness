@@ -157,12 +157,43 @@ async def doctor(settings: Settings, args: argparse.Namespace) -> int:
     return int(bool(problems))
 
 
+def run_spec(settings: Settings, args: argparse.Namespace) -> NewCampaign | None:
+    """Use the same campaign schema for interactive and command-line experiments."""
+    overrides = {
+        key: value for key, value in vars(args).items() if key in Experiment.model_fields and value is not None
+    }
+    if args.resume:
+        if overrides or args.checkpoint_from or args.manual or args.documents or args.inherit or args.inherit_from:
+            raise ValueError("Use --resume with --turns or --save-at-base only. Set other options on a new campaign.")
+        return None
+    if bool(args.inherit_from) != bool(args.inherit):
+        raise ValueError("Use --inherit-from ID together with --inherit notes, procedures or both.")
+    profile = settings.profile(overrides.get("profile", "llama.cpp"))
+    config = Experiment.model_validate(
+        {
+            "name": "Headless campaign",
+            "model": profile.model,
+            "context": profile.context,
+            "turn_limit": args.turns or 0,
+            **overrides,
+        }
+    )
+    return NewCampaign(
+        config=config,
+        manual=args.manual,
+        documents=args.documents.read_text(encoding="utf-8-sig") if args.documents else "",
+        checkpoint_from=args.checkpoint_from,
+        inherit_from=args.inherit_from,
+        inherit_notes=args.inherit in {"notes", "both"},
+        inherit_procedures=args.inherit in {"procedures", "both"},
+    )
+
+
 async def headless(settings: Settings, args: argparse.Namespace) -> int:
+    spec = run_spec(settings, args)
     registry = Registry(settings)
     try:
-        if args.resume:
-            if args.checkpoint_from:
-                raise ValueError("Use --checkpoint-from when creating a new campaign.")
+        if spec is None:
             campaign = registry.get(args.resume)
             config = campaign.store.config
             if args.turns is not None:
@@ -170,19 +201,7 @@ async def headless(settings: Settings, args: argparse.Namespace) -> int:
                     config=Experiment.model_validate({**config.model_dump(), "turn_limit": args.turns})
                 )
         else:
-            profile = settings.profile(args.profile)
-            config = Experiment(
-                name=args.name,
-                profile=args.profile,
-                model=args.model or profile.model,
-                objective=args.objective,
-                context=args.context or profile.context,
-                turn_limit=args.turns or 0,
-                reasoning=args.reasoning,
-            )
-            campaign = registry.create(
-                NewCampaign(config=config, manual=args.manual, checkpoint_from=args.checkpoint_from)
-            )
+            campaign = registry.create(spec)
         print("Campaign", campaign.id, flush=True)
         await campaign.control("start")
         assert campaign.task
@@ -214,13 +233,21 @@ def parser() -> argparse.ArgumentParser:
     run = commands.add_parser("run", help="Run a campaign in this console without the dashboard")
     run.add_argument("--resume", metavar="ID")
     run.add_argument("--checkpoint-from", metavar="ID", help="Start an independent run on a stopped campaign's save")
-    run.add_argument("--name", default="Headless campaign")
+    run.add_argument("--inherit-from", metavar="ID", help="Copy part of another campaign's library")
+    run.add_argument("--inherit", choices=("notes", "procedures", "both"))
+    run.add_argument("--name")
     run.add_argument("--model")
-    run.add_argument("--profile", default="llama.cpp")
+    run.add_argument("--profile")
     run.add_argument("--context", type=int)
-    run.add_argument("--reasoning", default="default")
-    run.add_argument("--objective", default="Learn to play Liberal Crime Squad and win a campaign.")
+    run.add_argument("--max-tokens", type=int)
+    run.add_argument("--temperature", type=float)
+    run.add_argument("--top-p", type=float)
+    run.add_argument("--delay", type=float, help="Seconds between model turns")
+    run.add_argument("--reasoning")
+    run.add_argument("--objective")
+    run.add_argument("--system-prompt")
     run.add_argument("--manual", action="store_true")
+    run.add_argument("--documents", type=Path, metavar="FILE", help="Add a UTF-8 text file as a reference")
     run.add_argument("--turns", type=int)
     run.add_argument("--save-at-base", action="store_true")
     return cli

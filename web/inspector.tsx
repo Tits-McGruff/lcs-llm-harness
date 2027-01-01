@@ -366,15 +366,24 @@ function ActivityFeed({ data, session, replay, seek, message }: Props) {
     </>
   );
 }
+interface LibraryDetail {
+  value: unknown;
+  source?: string;
+  runs?: { id: number; state: string; sent?: number | null; reason?: string }[];
+}
+
 function Library({
   data,
   path,
   procedures,
+  replay,
   seek,
   notify,
 }: Props & { procedures: boolean }) {
   const [name, setName] = useState("");
-  const [value, setValue] = useState<string | null>(null);
+  const [detail, setDetail] = useState<
+    (LibraryDetail & { revision: number }) | null
+  >(null);
   const items = data.items.filter(
     (i) => (i.kind === "procedure") === procedures,
   );
@@ -384,27 +393,39 @@ function Library({
       Number(a.kind === "document") - Number(b.kind === "document"),
   );
   const current = items.find((i) => i.name === name) || items[0];
+  const revision = current?.revision;
+  const loaded = detail?.revision === revision ? detail : null;
+  const lastRun =
+    procedures &&
+    data.events.find(
+      (e) =>
+        (e.kind === "result" && e.body.name === "procedure") ||
+        (e.kind === "batch" && e.body.procedure),
+    )?.id;
+  const refresh = procedures && replay ? data.seq : lastRun;
   useEffect(() => {
     if (!current) return;
     const controller = new AbortController();
-    setValue(null);
-    api<{ value: unknown }>(
+    api<LibraryDetail>(
       path +
         "/item?" +
         new URLSearchParams({
           name: current.name,
           kind: current.kind,
-          at: String(current.revision),
+          at: String(procedures ? data.seq : current.revision),
         }),
       undefined,
       controller.signal,
     )
-      .then((r) => setValue(pretty(r.value)))
+      .then((r) => {
+        if (!controller.signal.aborted)
+          setDetail({ ...r, revision: current.revision });
+      })
       .catch((e) => {
         if (!controller.signal.aborted) notify(e.message);
       });
     return () => controller.abort();
-  }, [path, current?.revision]);
+  }, [path, revision, refresh, replay]);
   if (!current)
     return (
       <div class="empty">
@@ -450,8 +471,31 @@ function Library({
           Revision #{current.revision}
         </button>
       </div>
+      {procedures && loaded?.runs && (
+        <div class="usage small">
+          <div class="muted">
+            {loaded.source === "agent" ? "Agent-authored" : "Inherited"} ·{" "}
+            {loaded.runs.length
+              ? "Recent runs of this revision"
+              : "No runs of this revision yet"}
+          </div>
+          {loaded.runs.map((run) => (
+            <button key={run.id} class="ghost" onClick={() => seek(run.id)}>
+              <History />
+              <span>
+                {run.state}
+                {run.sent != null &&
+                  " · " + run.sent + (run.sent === 1 ? " key" : " keys")}
+                {run.reason && <small>{run.reason}</small>}
+              </span>
+              <span class="grow" />
+              <span class="time">#{run.id}</span>
+            </button>
+          ))}
+        </div>
+      )}
       <pre class={"noteText " + (!procedures ? "prose" : "")}>
-        {value ?? "Loading…"}
+        {loaded ? pretty(loaded.value) : "Loading…"}
       </pre>
     </div>
   );

@@ -219,8 +219,22 @@ def create_app(settings: Settings, token: str) -> FastAPI:
         return snapshot(store, at)
 
     @app.get("/api/campaigns/{ident}/item")
-    async def item(ident: str, kind: Literal["note", "document", "procedure"], name: str, at: int | None = None):
-        return {"value": registry.get(ident).store.item(kind, name, at)}
+    async def item(
+        ident: str,
+        kind: Literal["note", "document", "procedure"],
+        name: str,
+        at: Annotated[int | None, Query(ge=0, le=2**63 - 1)] = None,
+    ):
+        store = registry.get(ident).store
+        end = store.last_id if at is None else at
+        revision = store.revision(kind, name, end)
+        if not revision or revision["body"]["value"] is None:
+            return {"value": None}
+        data = {"value": revision["body"]["value"]}
+        if kind == "procedure":
+            data["source"] = revision["body"]["source"]
+            data["runs"] = store.recent_runs(name, revision["id"], end)
+        return data
 
     @app.get("/api/campaigns/{ident}/export")
     async def download(ident: str):

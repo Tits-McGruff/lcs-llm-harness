@@ -420,6 +420,7 @@ dialog:has(.comparison) {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
   gap: 8px;
+  margin: 12px 0;
 }
 .compare-filters > * {
   min-width: 0;
@@ -433,9 +434,15 @@ dialog:has(.comparison) {
   background: transparent;
   color: var(--mint);
   width: 100%;
+  height: auto;
+  min-height: 36px;
   padding: 0 8px;
   border-color: transparent;
   font-size: 15px;
+}
+.comparison button b {
+  text-align: left;
+  white-space: normal;
 }
 .comparison section > div {
   margin: 2px 8px;
@@ -1020,6 +1027,28 @@ kbd {
 }
 .itemlist svg {
   width: 15px;
+}
+.usage {
+  margin: 0 15px 10px;
+}
+.usage button {
+  width: 100%;
+  height: auto;
+  padding: 7px 2px;
+  text-align: left;
+  font-size: 13px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.usage button svg {
+  flex-shrink: 0;
+  color: var(--mint);
+}
+.usage small {
+  display: block;
+  color: var(--muted);
+  margin-top: 3px;
+  font-size: 12px;
 }
 .noteText {
   margin: 0 15px 15px;

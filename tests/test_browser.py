@@ -76,7 +76,20 @@ async def test_browser_workflow(settings: Settings, monkeypatch):
                                 {
                                     "index": 1,
                                     "id": "second",
-                                    "function": {"name": "play", "arguments": encode({"keys": ["AB"]})},
+                                    "function": {
+                                        "name": "procedure",
+                                        "arguments": encode(
+                                            {"action": "save", "name": "survey", "steps": [{"keys": ["AB"]}]}
+                                        ),
+                                    },
+                                },
+                                {
+                                    "index": 2,
+                                    "id": "third",
+                                    "function": {
+                                        "name": "procedure",
+                                        "arguments": encode({"action": "run", "name": "survey"}),
+                                    },
                                 },
                             ],
                         },
@@ -123,6 +136,16 @@ async def test_browser_workflow(settings: Settings, monkeypatch):
                 await expect(button("Resume")).to_be_visible()
                 await button("Notes").click()
                 await expect(page.locator(".noteText")).to_contain_text("Log the new menu")
+                await button("Procedures").click()
+                await expect(page.locator(".usage")).to_contain_text("Agent-authored")
+                await expect(page.locator(".usage button")).to_contain_text("Finished · 2 keys")
+                await page.locator(".usage button").click()
+                await expect(button("Back to live")).to_be_visible()
+                await expect(page.locator(".gridtext")).to_contain_text("Last key B")
+                await page.locator(".library button.time").click()
+                await expect(page.locator(".usage")).to_contain_text("No runs of this revision")
+                await button("Back to live").click()
+                await expect(page.locator(".usage button")).to_contain_text("Finished · 2 keys")
                 await button("Activity").click()
                 await page.get_by_label("Message agent").fill("Test message")
                 await button("Send message").click()

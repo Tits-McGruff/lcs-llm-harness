@@ -229,14 +229,52 @@ class Store:
         sql += ("ORDER BY e.id ASC " if forward else "ORDER BY e.id DESC ") + "LIMIT ?"
         return [unpack(row) for row in self.db.execute(sql, [*args, limit])]
 
-    def item(self, kind: str, name: str, at: int | None = None) -> Any:
+    def revision(self, kind: str, name: str, at: int | None = None) -> Data | None:
         row = self.db.execute(
             """
-            SELECT e.body FROM revisions r JOIN events e ON r.event=e.id
+            SELECT e.* FROM revisions r JOIN events e ON r.event=e.id
             WHERE r.kind=? AND r.name=? AND r.event<=? ORDER BY r.event DESC LIMIT 1""",
             (kind, name, self.last_id if at is None else at),
         ).fetchone()
-        return json.loads(row[0])["value"] if row else None
+        return unpack(row) if row else None
+
+    def item(self, kind: str, name: str, at: int | None = None) -> Any:
+        revision = self.revision(kind, name, at)
+        return revision["body"]["value"] if revision else None
+
+    def recent_runs(self, name: str, revision: int, at: int) -> list[Data]:
+        """Only live invocations of the revision visible at the playhead. A missing result stays unknown."""
+        batches = self.db.execute(
+            """
+            SELECT b.id AS batch, r.id AS result, r.body FROM events b
+            LEFT JOIN events r ON r.id=(
+                SELECT id FROM events WHERE kind='result' AND id>b.id AND id<=? ORDER BY id LIMIT 1
+            )
+            WHERE b.kind='batch' AND b.id>? AND b.id<=? AND json_extract(b.body,'$.procedure')=?
+            ORDER BY b.id DESC LIMIT 8
+            """,
+            (at, revision, at, name),
+        )
+        runs = []
+        for row in batches:
+            batch = row["batch"]
+            result = json.loads(row["body"]) if row["body"] else {}
+            # Dispatch is serial. After a crash the next result can belong to a later tool.
+            if result.get("name") != "procedure" or not revision < result.get("tool", 0) < batch:
+                runs.append({"id": batch, "state": "No result"})
+                continue
+            output = result["output"]
+            reason = output.get("interrupted") or output.get("error")
+            if output.get("exit"):
+                state = "Game exited"
+            elif reason:
+                state = "Interrupted"
+            elif output.get("sent") or output.get("captures"):
+                state = "Finished"
+            else:
+                state = "No action"
+            runs.append({"id": row["result"], "state": state, "sent": output.get("sent"), "reason": reason})
+        return runs
 
     def items(self, at: int | None = None, *, values: bool = True) -> list[Data]:
         # The historical projection uses the last revision *at the playhead*, including deletions.
