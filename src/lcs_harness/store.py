@@ -273,7 +273,16 @@ class Store:
                 state = "Finished"
             else:
                 state = "No action"
-            runs.append({"id": row["result"], "state": state, "sent": output.get("sent"), "reason": reason})
+            runs.append(
+                {
+                    "id": row["result"],
+                    "state": state,
+                    "sent": output.get("sent"),
+                    "reason": reason,
+                    "inspections": len(output.get("inspected", [])),
+                    "captures": len(output.get("captures", [])),
+                }
+            )
         return runs
 
     def items(self, at: int | None = None, *, values: bool = True) -> list[Data]:

@@ -124,7 +124,9 @@ Rehearsal returns the number of matched keys, captures, inspections, the last hi
 
 ### Review a procedure
 
-In **Procedures**, choose a saved procedure to see its definition and up to eight recent runs of that revision. The source distinguishes inherited procedures from those written in this campaign. Select an attempt to move replay to its result. Step back by screen to see the individual inputs. Select the revision number to see when it was written. The list respects the playhead, so a batch with no result yet stays marked **No result**. **Finished** means the procedure sent keys or collected a report and passed its checks. A completed run can still be strategically wrong.
+In **Procedures**, choose a saved procedure to see its definition and up to eight recent runs of that revision. The source distinguishes inherited procedures from those written in this campaign. Select an attempt to move replay to its result. Expand the report to read captured rows and intermediate inspections, or step back by screen to see individual inputs. **Activity** shows these reports during live play too. The journal preserves full reports even when a large tool response is shortened to fit the agent's context budget.
+
+Select the revision number to see when it was written. The list respects the playhead, so a batch with no result yet stays marked **No result**. **Finished** means the procedure sent keys or collected a report and passed its checks. A completed run can still be strategically wrong. A route marked **Final screen only** can cross a useful report without giving its contents to the model. Use `inspect` on the key that displays the report or place a `capture` before the step that closes it.
 
 ## Context management
 

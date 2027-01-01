@@ -79,7 +79,11 @@ async def test_browser_workflow(settings: Settings, monkeypatch):
                                     "function": {
                                         "name": "procedure",
                                         "arguments": encode(
-                                            {"action": "save", "name": "survey", "steps": [{"keys": ["AB"]}]}
+                                            {
+                                                "action": "save",
+                                                "name": "survey",
+                                                "steps": [{"keys": ["AB"], "inspect": [1], "capture": {"first": 2}}],
+                                            }
                                         ),
                                     },
                                 },
@@ -139,9 +143,13 @@ async def test_browser_workflow(settings: Settings, monkeypatch):
                 await button("Procedures").click()
                 await expect(page.locator(".usage")).to_contain_text("Agent-authored")
                 await expect(page.locator(".usage button")).to_contain_text("Finished · 2 keys")
+                await expect(page.locator(".usage button")).to_contain_text("1 inspection · 1 capture")
                 await page.locator(".usage button").click()
                 await expect(button("Back to live")).to_be_visible()
                 await expect(page.locator(".gridtext")).to_contain_text("Last key B")
+                await page.locator(".usage .reports summary").click()
+                await expect(page.locator(".usage .reports pre").first).to_contain_text("Last key A")
+                await expect(page.locator(".usage .reports pre").last).to_contain_text("Last key B")
                 await page.locator(".library button.time").click()
                 await expect(page.locator(".usage")).to_contain_text("No runs of this revision")
                 await button("Back to live").click()

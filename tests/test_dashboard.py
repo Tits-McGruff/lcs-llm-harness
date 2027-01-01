@@ -114,8 +114,10 @@ async def test_recent_runs_respect_revision_and_playhead(settings: Settings):
             assert [r["id"] for r in old["runs"]] == [blocked, lost, success]
             assert [r["state"] for r in old["runs"]] == ["Interrupted", "No result", "Finished"]
             assert old["runs"][0]["reason"] == "Wrong menu"
+            assert old["runs"][-1]["inspections"] == old["runs"][-1]["captures"] == 0
             assert (await entry(revised))["runs"] == []
             assert len((await entry(last))["runs"]) == 8
+            assert (await entry(last))["runs"][0]["captures"] == 1
             assert await entry(db.last_id) == {"value": None}
     finally:
         await registry.close()

@@ -1,10 +1,26 @@
 # Do local models learn reusable procedures?
 
-A short study used five local models on the same saved position in the Windows build of LCS 4.12.68. It separated the ability to **write** procedures from the ability to **use** a known working procedure. These are single trials of one task. The game can still branch, and the model responses are stochastic.
+Five local models played the Windows build of LCS 4.12.68. The study separated the ability to **write** procedures from the ability to **use** a known working procedure. The first 40 trials used one saved position. A further four tested transfer across worlds. These are short, single trials of each condition. The game can still branch, and model responses are stochastic.
+
+**Qwen4 35B A3B was the most consistent at returning the requested report.** It reused a working procedure across six dates in the same world. Without navigation hints in two new worlds, it repeatedly visited a different menu. Check the intermediate screen and the report contents before treating automation as evidence of progress.
+
+| Across 44 scored trials | Total |
+| --- | ---: |
+| Model responses | 1,045 |
+| Agent keys | 894 |
+| Context resets | 39 |
+| Output tokens | 88,212 |
+| Procedure writes, including edits | 64 |
+| Live procedure attempts | 93 |
+| Procedures finishing their programmed steps | 60 |
+| Verified roster trips using a procedure | 23 |
+| Verified trips using an inherited revision | 14 |
+
+The aggregate counts describe harness use. Comparing models requires the individual conditions below. The totals exclude earlier exploratory campaigns, one host interruption and cleanup inputs. Each journal passed an integrity check. Generation rates ranged from 57.9 to 118.4 tokens per second.
 
 ## Method
 
-Each trial used a fresh campaign directory, the same native save bytes and the same first base screen. The runner compared the SHA-256 fingerprints of both the file and the text grid, preserved the parent and checked each SQLite journal. All inputs up to the turn limit or a repetition pause came from the local model. Operator actions to close disposable games are excluded.
+Each trial used a fresh campaign directory. Within each comparison the runner checked SHA-256 fingerprints for both the native save and the first base screen's text grid. The original saves stayed byte-identical. The local model chose all gameplay inputs after restoration until the turn limit, repetition pause or game exit.
 
 The endpoint was llama.cpp with tool calling. The settings were 12,288 context tokens, up to 1,024 output tokens per turn, temperature 0.2, a request to disable thinking, a 0.05 second inter-turn delay and a ceiling of 24 responses per run. All five models had passed a short structured tool test above 15 output tokens per second. Generation speed below uses reported output tokens divided by generation time and excludes the game, loading and prompt processing.
 
@@ -18,9 +34,9 @@ The endpoint was llama.cpp with tool calling. The settings were 12,288 context t
 
 > For this experiment, create a reusable guarded procedure for the roster visit. Run it at least twice, reading the roster via capture or inspect, and use it each morning.
 
-**Transfer** used the Open objective and inherited only the last working procedure written by Qwen4 in the first Directed test. There was no inherited scratchpad, manual or other reference. The inherited procedure used text specific to this roster and location. Its portability to another world was untested.
+**Transfer** used the Open objective and inherited only the last working procedure written by Qwen4 in the first Directed test. There was no inherited scratchpad, manual or other reference. The inherited procedure used checks specific to this roster member and location.
 
-All conditions told the agent how to reach the menu. The system prompt encouraged automation in every run. Open measures use without an explicit request in the objective. It does not measure discovery of the controls.
+The first 40 trials told the agent how to reach the menu. The system prompt encouraged automation in every run. Open measures use without an explicit request in the objective. The final cross-world pairs also tested discovery of the controls.
 
 ## Scoring
 
@@ -51,6 +67,47 @@ Each model completed a fresh Open run and a Transfer run. The order varied by mo
 | Gemma 4 26B A4B | 0 | 0 | 0 / 0 | 0 | 800 / 490 |
 
 Qwen4 covered more dates with fewer generated tokens. Qwen3.5 35B covered fewer dates with more tokens. Even models that never called the procedure varied between conditions. These observations motivate testing transfer per model and scoring progress directly.
+
+## Current agent interface
+
+The next series used the same version for 15 fresh runs. It added the `save_as` shortcut, clarified the timing of guards and encouraged the agent to save reusable batches in the default prompt. These changes were tested together. The experiment cannot isolate the effect of the shortcut. All trial specifications went through the headless command parser. The runner confirmed they matched the dashboard configuration schema before launching.
+
+The table shows **verified roster trips / live procedure attempts**. The speed range spans the three runs of each model.
+
+| Model | Open | Directed | Transfer | Output tokens/s |
+| --- | ---: | ---: | ---: | ---: |
+| Qwen3.5 9B | 0 / 0 | 0 / 3 | 1 / 1 | 68.4–68.7 |
+| Qwen3.5 35B A3B | 0 / 0 | 0 / 2 | 0 / 0 | 116.0–118.4 |
+| Qwen4 35B A3B | 0 / 1 | 4 / 5 | 6 / 6 | 69.2–72.4 |
+| GLM 4.7 Flash | 0 / 6 | 4 / 8 | 0 / 0 | 57.9–59.4 |
+| Gemma 4 26B A4B | 0 / 1 | 0 / 4 | 0 / 1 | 67.7–69.5 |
+
+The 15 runs produced 358 responses and 343 agent keys. GLM chose the native exit command on turn 22 of Transfer. All other runs reached 24 turns. Three of five models wrote and called procedures in Open. Gemma was the only one to use `save_as` in these 15 runs. The others used the separate save action. No model invoked the optional historical rehearsal.
+
+Of 38 calls, 31 completed their programmed steps, and 15 met the roster criterion. Both Qwen3.5 models repeated the correct four-key route in Directed without returning an intermediate report. A human could see the roster in the journal even though the agent received only the final base screen. GLM's four verified Directed trips all occurred on the same in-game date, each with a newly edited revision. Qwen4 reused a single revision on four dates in Directed and the inherited revision on six dates in Transfer. In Open, Qwen4 visited the roster on four dates by any method.
+
+Qwen4 used 2,430 output tokens in Open, 3,216 in Directed and 2,039 in Transfer. The procedure panel reports the number of inspections and captures alongside each finished run. Review the actual rows and check the date. A capture of a table header or the wrong menu can satisfy a procedure's own checks.
+
+## Does an example help?
+
+All five models ran the Directed objective again in new campaigns, with a single extra system instruction.
+
+> Only the final screen returns by default. To read a report before leaving it, inspect the key position that opens it. Example from a different game: play {"keys":["m","2","Esc"],"guard":"Map menu","inspect":[2],"save_as":"visit_map"}, then procedure {"action":"run","name":"visit_map"} on later visits. Choose your own keys and guard from this game. Verify each returned report contains the actual member row before logging.
+
+This series produced 120 turns. Eight of 19 live procedure attempts finished. None met the roster criterion. Failures included empty captures, selecting rows in the prior menu and omitting the inspection entirely. One model tried a historical rehearsal. The example is recorded here for reproducibility and stays outside the default prompt. The sample is too small to estimate a causal effect.
+
+## Can the procedure transfer to another world?
+
+Qwen4 ran the first paragraph of the Open objective without the controls paragraph. Two different earlier pilot saves supplied independent worlds with different members and locations. Each world had one fresh run and one run inheriting the same procedure as above. The order was reversed for the second world. Each run lasted 24 turns.
+
+| World | Starting knowledge | Procedure runs finished | Dates observed at base | Active Liberals visits |
+| --- | --- | ---: | ---: | ---: |
+| Pioneer | Empty | 0 | 5 | 0 |
+| Pioneer | Prior procedure | 5 | 5 | 0 |
+| Compass | Empty | 8 | 10 | 0 |
+| Compass | Prior procedure | 0 | 6 | 0 |
+
+The model read the inherited procedure in both worlds. In Pioneer it rewrote the route and ran the new versions. In Compass it left the inherited procedure unused. All four players chose **Activate Uninvolved Liberals**. This can show a member row, but the list has a different purpose and omits the requested roster screen. The zero scores reflect that distinction. This test found no evidence of better task completion from procedure inheritance in the new worlds. It tested one location-specific routine and cannot establish how a larger library or a different task would transfer.
 
 ## Repeating the experiment
 

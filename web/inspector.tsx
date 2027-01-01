@@ -122,6 +122,44 @@ function ModelOutput({ body: b }: { body: Record<string, any> }) {
     </>
   );
 }
+function reportLabel(inspections = 0, captures = 0) {
+  return (
+    [
+      inspections &&
+        inspections + (inspections === 1 ? " inspection" : " inspections"),
+      captures && captures + (captures === 1 ? " capture" : " captures"),
+    ]
+      .filter(Boolean)
+      .join(" · ") || "Final screen only"
+  );
+}
+
+function Reports({ output }: { output: Record<string, any> }) {
+  const { inspected = [], captures = [] } = output;
+  if (!inspected.length && !captures.length) return null;
+  return (
+    <details class="call reports">
+      <summary>
+        {reportLabel(inspected.length, captures.length)} <ChevronDown />
+      </summary>
+      {inspected.map((item: { key: number; screen: string }) => (
+        <div>
+          <div class="muted">After key {item.key}</div>
+          <pre>{item.screen}</pre>
+        </div>
+      ))}
+      {captures.map((item: Record<string, any>) => (
+        <div>
+          <div class="muted">
+            {item.label} · {item.count} {item.count === 1 ? "row" : "rows"}
+          </div>
+          <pre>{item.lines ? item.lines.join("\n") : pretty(item)}</pre>
+        </div>
+      ))}
+    </details>
+  );
+}
+
 function ActivityRow({
   event: e,
   seek,
@@ -212,11 +250,14 @@ function ActivityRow({
           {b.output.interrupted && (
             <div class="warntext">{b.output.interrupted}</div>
           )}
-          <pre>{pretty(b.output.captures)}</pre>
+          <Reports output={b.output} />
           <button class="time" onClick={() => seek(b.output.start_screen)}>
             View start #{b.output.start_screen}
           </button>
         </details>
+      ) : e.kind === "result" &&
+        (b.output.inspected?.length || b.output.captures?.length) ? (
+        <Reports output={b.output} />
       ) : e.kind === "compaction" ? (
         <p>
           {describe(e)}
@@ -244,6 +285,8 @@ function ActivityFeed({ data, session, replay, seek, message }: Props) {
         return (
           e.body.output.error ||
           e.body.output.skipped ||
+          e.body.output.inspected?.length ||
+          e.body.output.captures?.length ||
           e.body.output.rehearsal
         );
       if (e.kind === "exit" && !e.body.code) return false;
@@ -369,7 +412,14 @@ function ActivityFeed({ data, session, replay, seek, message }: Props) {
 interface LibraryDetail {
   value: unknown;
   source?: string;
-  runs?: { id: number; state: string; sent?: number | null; reason?: string }[];
+  runs?: {
+    id: number;
+    state: string;
+    sent?: number | null;
+    reason?: string;
+    inspections?: number;
+    captures?: number;
+  }[];
 }
 
 function Library({
@@ -403,6 +453,11 @@ function Library({
         (e.kind === "batch" && e.body.procedure),
     )?.id;
   const refresh = procedures && replay ? data.seq : lastRun;
+  const selected =
+    replay && loaded?.runs?.some((run) => run.id === data.seq)
+      ? data.events.find((e) => e.id === data.seq && e.kind === "result")?.body
+          .output
+      : undefined;
   useEffect(() => {
     if (!current) return;
     const controller = new AbortController();
@@ -486,12 +541,15 @@ function Library({
                 {run.state}
                 {run.sent != null &&
                   " · " + run.sent + (run.sent === 1 ? " key" : " keys")}
+                {run.state === "Finished" &&
+                  " · " + reportLabel(run.inspections, run.captures)}
                 {run.reason && <small>{run.reason}</small>}
               </span>
               <span class="grow" />
               <span class="time">#{run.id}</span>
             </button>
           ))}
+          {selected && <Reports output={selected} key={data.seq} />}
         </div>
       )}
       <pre class={"noteText " + (!procedures ? "prose" : "")}>
