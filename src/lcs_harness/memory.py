@@ -28,6 +28,7 @@ class Memory(Strict):
     name: str = SCRATCH
     text: str = ""
     query: str = ""
+    kind: str = Field(default="", max_length=32)
     offset: int = Field(default=0, ge=0, le=10_000_000)
 
     def run(self, store: Store) -> Data:
@@ -41,7 +42,7 @@ class Memory(Strict):
         if self.action in ("history", "search") and not self.query.strip():
             raise ValueError("Supply a query")
         if self.action == "history":
-            hits = store.events(query=self.query, before=self.offset or None, limit=12)
+            hits = store.events(query=self.query, kind=self.kind, before=self.offset or None, limit=12)
             snippets = []
             for event in hits:
                 body = event["body"]

@@ -161,6 +161,8 @@ async def headless(settings: Settings, args: argparse.Namespace) -> int:
     registry = Registry(settings)
     try:
         if args.resume:
+            if args.checkpoint_from:
+                raise ValueError("Use --checkpoint-from when creating a new campaign.")
             campaign = registry.get(args.resume)
             config = campaign.store.config
             if args.turns is not None:
@@ -178,7 +180,9 @@ async def headless(settings: Settings, args: argparse.Namespace) -> int:
                 turn_limit=args.turns or 0,
                 reasoning=args.reasoning,
             )
-            campaign = registry.create(NewCampaign(config=config, manual=args.manual))
+            campaign = registry.create(
+                NewCampaign(config=config, manual=args.manual, checkpoint_from=args.checkpoint_from)
+            )
         print("Campaign", campaign.id, flush=True)
         await campaign.control("start")
         assert campaign.task
@@ -209,6 +213,7 @@ def parser() -> argparse.ArgumentParser:
     commands.add_parser("list", help="Show local campaign IDs and settings")
     run = commands.add_parser("run", help="Run a campaign in this console without the dashboard")
     run.add_argument("--resume", metavar="ID")
+    run.add_argument("--checkpoint-from", metavar="ID", help="Start an independent run on a stopped campaign's save")
     run.add_argument("--name", default="Headless campaign")
     run.add_argument("--model")
     run.add_argument("--profile", default="llama.cpp")

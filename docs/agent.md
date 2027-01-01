@@ -21,7 +21,7 @@ A play call is an ordered batch. It returns only the last observation unless `in
 }
 ```
 
-Here Space opens a new game, six letters enter a world name and Enter confirms it. If a saved world exists the batch stops before typing a name. A failed check also skips pending calls in the same response. Previously sent keys stay sent. Each settled observation, even for an ignored key, is recorded. Very brief repaints between observations may not be sampled.
+Here Space opens a new game, six letters enter a world name and Enter confirms it. If a saved world exists the batch stops before typing a name. A failed check also skips pending calls in the same response. Previously sent keys stay sent. Each settled observation, even for an ignored key, is recorded. The result includes the event IDs `start_screen` and `end_screen`. Very brief repaints between observations may not be sampled.
 
 Use `Enter Space Esc Tab Backspace Up Down Left Right Home End PageUp PageDown Delete Insert F1` through `F12`, or printable ASCII. Named keys ignore case. `text:Tab` types three letters. Use simple letters, digits, spaces, underscore or hyphen for save names. LCS interprets these as local filenames. The harness blocks path syntax and reserved file names on this prompt.
 
@@ -37,6 +37,7 @@ Use `Enter Space Esc Tab Backspace Up Down Left Right Home End PageUp PageDown D
 {"action":"search","query":"recruiting"}
 {"action":"read","name":"roster/Ada","offset":0}
 {"action":"history","query":"Wait a day"}
+{"action":"history","kind":"screen","query":"Roster"}
 ```
 
 Each line is a separate call. List supports a prefix, search returns matching excerpts from the current library and history uses full-text search over prior events. For older history use the returned `older_than` event ID as `offset`. A read returns up to 5,000 characters from a 0-based offset. Notes hold up to 64,000 characters each. Large documents are split into addressable 6,000-character sections under `docs/manual/` or `docs/operator/` and are read-only. List and search use result offsets. The player chooses which notes to consult. The harness never sends private server credentials or opens arbitrary document paths for it.
@@ -69,6 +70,40 @@ This example illustrates roster collection in a hypothetical menu. The guards an
 ```
 
 The rows repeat the whole procedure within a single inference turn. Common `args` supply defaults and a row can override them. Use `{"action":"read","name":"inspect_roster"}`, `{"action":"list"}` or `{"action":"delete","name":"inspect_roster"}`. The agent can turn collected rows into a note on its next turn. A single call is limited to 128 individual keys, 32 source steps and 100 expanded steps. All rows and budgets are validated before the first key. The interpreter performs literal parameter substitution. It has no Python evaluation, shell, network access, file operations or recursion.
+
+### Fixed-width reports
+
+For a table with a name in columns 5 through 24 and a status in columns 34 through 41, a capture can extract both values and count rows by status. The positions are 1-based and inclusive. Each returned field has its outside whitespace stripped. Set `summary_only` to true to return only the label, row count and grouped counts. A different game layout needs different bounds.
+
+```json
+{
+  "action": "save",
+  "name": "status_report",
+  "description": "Read the visible roster page and count members by status",
+  "steps": [{
+    "guard": "CODE NAME",
+    "capture": {
+      "label": "members",
+      "first": 3,
+      "last": 22,
+      "columns": {"name": [5, 24], "status": [34, 41]},
+      "group_by": "status",
+      "summary_only": false
+    }
+  }]
+}
+```
+
+### Test before running
+
+The player can rehearse a stored procedure or a draft using exactly the same interpreter as live play. Get a starting screen ID from a prior batch or a `memory` history search with `kind` set to `screen`. Replace the example number with that ID.
+
+```json
+{"action":"test","at":123,"name":"status_report"}
+{"action":"test","at":123,"steps":[{"guard":"Roster","keys":["{letter}"],"after":"Profile"}],"args":{"letter":"a"}}
+```
+
+Rehearsal returns the number of matched keys, captures, inspections, the last historical screen reached and the unchanged live screen. It sends zero keys. A key must match the next recorded input exactly and have an observation in the same batch. The first divergence, missing receipt, intervening redraw or process boundary stops the test. A successful rehearsal only describes the recorded sequence. Keep the live guards in place. The journal records the test request and outcome, while a draft leaves the procedure library untouched.
 
 ## Context management
 

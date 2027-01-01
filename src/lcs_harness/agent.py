@@ -15,6 +15,7 @@ from .context import LoopGuard, Window, clip, user
 from .inference import Inference
 from .memory import Memory
 from .procedures import Procedure, Step, compile_steps
+from .rehearsal import rehearse
 from .screen import GameExited
 from .session import Session
 from .store import Data, encode
@@ -142,7 +143,13 @@ class Agent:
         assert isinstance(spec, ProcedureRequest)
         outcome = spec.resolve(self.store)
         if isinstance(outcome, Procedure):
-            return await self.session.batch(compile_steps(outcome, spec.args, spec.rows), self.stop.is_set, spec.name)
+            plan = compile_steps(outcome, spec.args, spec.rows)
+            if spec.action == "test":
+                assert spec.at is not None
+                result = await rehearse(self.store, spec.at, plan)
+                result["final"] = "Unchanged live screen\n" + self.session.screen.describe()
+                return result
+            return await self.session.batch(plan, self.stop.is_set, spec.name)
         return outcome
 
     async def act(self, response: Data) -> str:

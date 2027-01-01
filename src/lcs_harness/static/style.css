@@ -1521,6 +1521,7 @@ dialog::backdrop {
   }
   .timeline select {
     padding: 6px 2px;
+    max-width: 25vw;
   }
   .keys button {
     padding-inline: 8px;

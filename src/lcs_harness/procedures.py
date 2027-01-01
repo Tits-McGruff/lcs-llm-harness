@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Annotated, Any
@@ -30,6 +31,38 @@ class Capture(Strict):
     first: Index = 1
     last: Index | None = None
     contains: Text | None = None
+    columns: dict[Text, tuple[Index, Index]] = Field(default_factory=dict, max_length=12)
+    group_by: Text | None = None
+    summary_only: bool = False
+
+    @model_validator(mode="after")
+    def ranges(self):
+        if self.last is not None and self.first > self.last:
+            raise ValueError("Capture first row must not exceed last row")
+        if any(end < start for start, end in self.columns.values()):
+            raise ValueError("Use inclusive [first, last] column positions in ascending order")
+        if self.group_by and self.group_by not in self.columns:
+            raise ValueError("group_by must name a captured column")
+        return self
+
+    def read(self, screen: Screen) -> Data:
+        lines = [
+            line
+            for line in screen.lines[self.first - 1 : self.last]
+            if line.strip() and (not self.contains or self.contains.casefold() in line.casefold())
+        ]
+        result: Data = {"label": self.label, "count": len(lines)}
+        if self.columns:
+            rows = [
+                {key: line[start - 1 : end].strip() for key, (start, end) in self.columns.items()} for line in lines
+            ]
+            if self.group_by:
+                result["counts"] = dict(Counter(row[self.group_by] for row in rows))
+            if not self.summary_only:
+                result["rows"] = rows
+        elif not self.summary_only:
+            result["lines"] = lines
+        return result
 
 
 class Step(Strict):
@@ -122,6 +155,14 @@ async def execute(
         return result
 
     for number, instruction in enumerate(instructions, 1):
+        capture = instruction.spec.capture
+        if capture and (
+            (capture.last or capture.first) > len(screen.lines)
+            or any(end > screen.width for _, end in capture.columns.values())
+        ):
+            return finish(f"Step {number} capture is outside the {screen.width}x{len(screen.lines)} grid")
+
+    for number, instruction in enumerate(instructions, 1):
         step = instruction.spec
         if step.when and not matches(screen, step.when):
             continue
@@ -148,10 +189,5 @@ async def execute(
         if step.after and not matches(screen, step.after):
             return finish(f"Step {number} expected {step.after!r}")
         if c := step.capture:
-            lines = [
-                line
-                for line in screen.lines[c.first - 1 : c.last]
-                if line.strip() and (not c.contains or c.contains.casefold() in line.casefold())
-            ]
-            result["captures"].append({"label": c.label, "count": len(lines), "lines": lines})
+            result["captures"].append(c.read(screen))
     return finish()

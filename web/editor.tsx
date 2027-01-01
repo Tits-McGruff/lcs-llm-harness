@@ -55,6 +55,8 @@ export function Editor({ host, current, close, save }: EditorProps) {
   );
   const [manual, setManual] = useState(false);
   const [documents, setDocs] = useState("");
+  const [checkpoint, setCheckpoint] = useState("");
+  const available = host.campaigns.filter((c) => c.can_copy_save);
   const [parent, inherit] = useState("");
   const [notes, setNotes] = useState(true);
   const [procedures, setProcedures] = useState(true);
@@ -136,6 +138,7 @@ export function Editor({ host, current, close, save }: EditorProps) {
                 ? { config: form }
                 : {
                     config: form,
+                    checkpoint_from: checkpoint || null,
                     manual,
                     documents,
                     inherit_from: parent || null,
@@ -262,6 +265,25 @@ export function Editor({ host, current, close, save }: EditorProps) {
                 <ChevronDown />
               </summary>
               <div class="foldbody">
+                <label>
+                  Starting game
+                  <select
+                    value={checkpoint}
+                    onChange={(e) => setCheckpoint(e.currentTarget.value)}
+                  >
+                    <option value="">Start a new world</option>
+                    {available.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        Copy save · {c.config.name} · {c.id.slice(0, 6)}
+                      </option>
+                    ))}
+                  </select>
+                  <small>
+                    Stop a campaign at base to copy its save. Use the same
+                    checkpoint to compare different models or starting
+                    knowledge.
+                  </small>
+                </label>
                 <label class="check">
                   <input
                     type="checkbox"
@@ -315,8 +337,8 @@ export function Editor({ host, current, close, save }: EditorProps) {
                   </div>
                 )}
                 <small>
-                  Each campaign starts a fresh game. Selected knowledge is
-                  copied once.
+                  Notes and procedures are copied once, independently of the
+                  starting game. The original campaign stays unchanged.
                 </small>
               </div>
             </details>

@@ -36,6 +36,28 @@ PLAY = {
         "items": {"type": "object", "properties": {"at": INTEGER, "expect": STRING}, "required": ["at", "expect"]},
     },
 }
+STEP = {
+    "type": "object",
+    "properties": {
+        **PLAY,
+        "when": STRING,
+        "capture": {
+            "type": "object",
+            "properties": {
+                "label": STRING,
+                "first": INTEGER,
+                "last": INTEGER,
+                "contains": STRING,
+                "columns": {
+                    "type": "object",
+                    "additionalProperties": {"type": "array", "items": INTEGER, "minItems": 2, "maxItems": 2},
+                },
+                "group_by": STRING,
+                "summary_only": {"type": "boolean"},
+            },
+        },
+    },
+}
 
 TOOLS = [
     tool(
@@ -44,7 +66,7 @@ TOOLS = [
         "or one of Enter Space Esc Tab Backspace Up Down Left Right Home End PageUp PageDown Delete Insert F1-F12. "
         "Use text:Enter to type the word Enter. guard must appear before, after must appear at end. "
         "inspect lists individual key positions (1-based) to also return. checks require text at those positions. "
-        "stop_on interrupts on any listed text. Matches ignore case.",
+        "stop_on aborts on any listed text. Use checks or after for expected success. Matches ignore case.",
         PLAY,
         ["keys"],
     ),
@@ -57,7 +79,7 @@ TOOLS = [
     tool(
         "memory",
         "Persistent text. Default name scratchpad. list accepts prefix query. search finds notes/docs. "
-        "history searches prior events. read uses character offset. write overwrites, append adds text, replace "
+        "history searches prior events (kind=screen for screen IDs). read uses character offset. write overwrites, append adds text, replace "
         "changes a unique exact query to text. delete removes a note. docs/ is read-only.",
         {
             "action": {
@@ -68,21 +90,24 @@ TOOLS = [
             "text": STRING,
             "query": STRING,
             "offset": INTEGER,
+            "kind": STRING,
         },
         ["action"],
     ),
     tool(
         "procedure",
-        "Save or overwrite a reusable list of play steps. Each step accepts play fields and optional "
-        "when (skip unless text present), capture {label,first,last,contains} to collect matching rows and counts. "
-        "A capture-only step needs no keys. {param} in any string uses args or the current row. run repeats the "
-        'steps for each supplied rows object (otherwise once). Example steps: [{"keys":["{letter}"],'
-        '"guard":"Roster"},{"capture":{"first":2,"last":8}}]. Run with rows [{"letter":"a"}].',
+        "Save or overwrite named reusable play steps. run executes by name once per supplied row, default once. "
+        'Use {letter} in strings with args {"letter":"a"} or rows [{"letter":"a"},{"letter":"b"}]. '
+        "when skips a step unless text appears. capture collects nonblank rows after optional keys. "
+        'Optional columns {"status":[21,30]} use 1-based inclusive bounds. group_by counts by column. '
+        "test rehearses saved or draft steps against recorded keys starting at screen ID at (e.g. start_screen), "
+        "without live input. Only run sends keys.",
         {
-            "action": {"type": "string", "enum": ["list", "read", "save", "delete", "run"]},
+            "action": {"type": "string", "enum": ["list", "read", "save", "delete", "test", "run"]},
             "name": STRING,
             "description": STRING,
-            "steps": {"type": "array", "items": {"type": "object"}},
+            "steps": {"type": "array", "items": STEP, "maxItems": 32},
+            "at": INTEGER,
             "args": {"type": "object"},
             "rows": {"type": "array", "items": {"type": "object"}},
         },
@@ -99,14 +124,24 @@ TOOLS = [
 
 
 class ProcedureRequest(Strict):
-    action: Literal["list", "read", "save", "delete", "run"]
+    action: Literal["list", "read", "save", "delete", "test", "run"]
     name: str = ""
     description: str = ""
     steps: list[Step] = Field(default_factory=list)
     args: Params = Field(default_factory=dict)
     rows: list[Params] | None = None
+    at: int | None = Field(default=None, ge=1, le=2**63 - 1)
 
     def resolve(self, store: Store) -> Data | Procedure:
+        if self.action == "test":
+            if self.at is None:
+                raise ValueError("test requires a recorded screen ID in at")
+            if self.steps:
+                return Procedure(description=self.description, steps=self.steps)
+        elif self.at is not None:
+            raise ValueError("Only test accepts a historical screen ID")
+        if self.action == "run" and self.steps:
+            raise ValueError("Use save to change steps. Run only accepts a saved procedure name and parameters.")
         if self.action == "list":
             return {"procedures": [i["name"] for i in store.items(values=False) if i["kind"] == "procedure"]}
         name = valid_name(self.name)

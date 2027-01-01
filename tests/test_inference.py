@@ -227,6 +227,7 @@ async def test_procedure_authored_across_turns_can_act_without_extra_inference(s
     )
     await agent.run()
     assert len(requests) == 2 and session.store.stats["procedures"] == 1
+    assert session.store.stats["procedure_finishes"] == 1 and session.store.stats["procedure_keys"] == 2
     assert session.store.stats["keys"] == 2
     assert (session.store.latest("result") or {})["body"]["output"]["captures"][1]["lines"] == ["key=b"]
 

@@ -125,6 +125,17 @@ async def test_existing_checkpoint_and_ambiguous_menu(short_path: Path, monkeypa
         await campaign.control("stop")
         assert not WindowsTerminal.existing(exe)
 
+        child = registry.create(NewCampaign(config=Experiment(name="Copy"), checkpoint_from=campaign.id))
+        try:
+            await child.control("manual")
+            assert lcs.at_base(child.game.screen) and child.store.latest("restore")
+            assert not child.store.items()
+            await child.control("stop")
+        finally:
+            if process := WindowsTerminal.existing(child.game.directory / lcs.EXECUTABLE):
+                process.terminate()
+                process.wait(5)
+
         shutil.copyfile(source, game.directory / "Second.dat")
         for _ in range(2):
             with pytest.raises(ValueError, match="Multiple saves"):

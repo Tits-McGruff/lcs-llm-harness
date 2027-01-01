@@ -49,7 +49,10 @@ def unpack(row: sqlite3.Row) -> Data:
 def catalog(path: Path) -> Data:
     """Read the list entry without opening an active session or migrating anything."""
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
-        return {key: json.loads(value) for key, value in db.execute("SELECT name,body FROM state")}
+        state = {key: json.loads(value) for key, value in db.execute("SELECT name,body FROM state")}
+        if "stats" in state:
+            include_procedure_stats(db, state["stats"])
+        return state
 
 
 def empty_stats() -> Data:
@@ -71,6 +74,10 @@ def empty_stats() -> Data:
         last_completion=0,
         last_speed=0.0,
         procedures=0,
+        procedure_writes=0,
+        procedure_tests=0,
+        procedure_finishes=0,
+        procedure_keys=0,
         interruptions=0,
     )
 
@@ -90,6 +97,15 @@ def accumulate(stats: Data, kind: str, data: Data) -> None:
     elif kind == "batch":
         stats["batches"] += 1
         stats["procedures"] += int(bool(data.get("procedure")))
+    elif kind == "procedure" and data.get("source") == "agent" and data.get("value") is not None:
+        stats["procedure_writes"] += 1
+    elif kind == "result" and data["name"] == "procedure":
+        output = data["output"]
+        if output.get("rehearsal"):
+            stats["procedure_tests"] += 1
+        elif not output.get("interrupted") and (output.get("sent") or output.get("captures")):
+            stats["procedure_finishes"] += 1
+            stats["procedure_keys"] += output.get("sent", 0)
     elif kind == "input":
         if data["origin"] == "agent":
             stats["keys"] += 1
@@ -104,6 +120,18 @@ def accumulate(stats: Data, kind: str, data: Data) -> None:
         stats["interruptions"] += 1
     elif kind == "runtime":
         stats["runtime"] += data["seconds"]
+
+
+def include_procedure_stats(db: sqlite3.Connection, stats: Data) -> None:
+    if "procedure_finishes" in stats:
+        return
+    # Old recordings counted invocations only. Derive outcomes from tool receipts without rewriting history.
+    for key in ("procedure_writes", "procedure_tests", "procedure_finishes", "procedure_keys"):
+        stats[key] = 0
+    for kind, body in db.execute(
+        "SELECT kind,body FROM events WHERE kind='procedure' OR (kind='result' AND json_extract(body,'$.name')='procedure')"
+    ):
+        accumulate(stats, kind, json.loads(body))
 
 
 class Store:
@@ -121,6 +149,10 @@ class Store:
                     )
                 self.db.execute("PRAGMA user_version=1")
         self.stats = self.get("stats", empty_stats())
+        if "procedure_finishes" not in self.stats:
+            include_procedure_stats(self.db, self.stats)
+            with self.db:
+                self.db.execute("UPDATE state SET body=? WHERE name='stats'", (encode(self.stats),))
         self.last_id = self.db.execute("SELECT coalesce(max(id),0) FROM events").fetchone()[0]
 
     def get(self, key: str, default: Any = None) -> Any:
@@ -162,6 +194,14 @@ class Store:
             (kind, at if at is not None else self.last_id),
         ).fetchone()
         return unpack(row) if row else None
+
+    def terminal_trace(self, after: int, limit: int) -> list[Data]:
+        """Preserve lifecycle boundaries and unmatched key intents in recorded sequences."""
+        rows = self.db.execute(
+            "SELECT * FROM events WHERE id>? AND kind IN ('screen','input','process','exit') ORDER BY id LIMIT ?",
+            (after, limit),
+        )
+        return [unpack(row) for row in rows]
 
     def events(
         self,

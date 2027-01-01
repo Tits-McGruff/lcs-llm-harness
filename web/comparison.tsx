@@ -42,7 +42,7 @@ export function Comparison({ campaigns, close, select }: Props) {
             ["Turns", s.turns.toLocaleString()],
             ["Runtime", elapsed(s.runtime)],
             ["Resets", s.resets],
-            ["Procedures run", s.procedures],
+            ["Finished / run", s.procedure_finishes + " / " + s.procedures],
             ["Agent keys", s.keys.toLocaleString()],
             ["Keys / batch", s.batches ? (s.keys / s.batches).toFixed(2) : "—"],
             ["Output tokens", (s.estimated ? "≈" : "") + compact(s.completion)],
@@ -61,6 +61,19 @@ export function Comparison({ campaigns, close, select }: Props) {
                 {c.config.reasoning} reasoning
               </div>
               <div class="small source">{knowledge(c, campaigns)}</div>
+              <div class="small muted">
+                Procedures · {s.procedure_writes} writes · {s.procedure_tests}{" "}
+                rehearsals · {s.procedure_keys} keys in completed runs
+              </div>
+              {c.mode?.checkpoint_from && (
+                <div class="small muted" title={c.mode.checkpoint_sha256 || ""}>
+                  Save from{" "}
+                  {campaigns.find(
+                    (entry) => entry.id === c.mode?.checkpoint_from,
+                  )?.config.name || c.mode.checkpoint_from}{" "}
+                  · {c.mode.checkpoint_sha256?.slice(0, 8)}
+                </div>
+              )}
               <dl>
                 {metrics.map(([label, value]) => (
                   <div key={label}>

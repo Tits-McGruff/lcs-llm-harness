@@ -67,6 +67,38 @@ def test_saved_procedure_is_revisable(store: Store):
         ProcedureRequest(action="run", name="repeat").resolve(store)
 
 
+def test_procedure_stats_distinguish_imports_edits_rehearsals_and_runs(store: Store):
+    store.put("procedure", "setup", {"steps": []}, "from prior campaign")
+    store.put("procedure", "setup", {"steps": [{"keys": ["a"]}]})
+    store.record("result", {"name": "procedure", "output": {"rehearsal": True, "matched_keys": 1, "sent": 0}})
+    for outcome in [
+        {"sent": 0, "interrupted": "wrong menu"},
+        {"sent": 2, "interrupted": "after check failed"},
+        {"sent": 0, "captures": []},
+        {"sent": 0, "captures": [{"count": 3}]},
+        {"sent": 4, "captures": []},
+    ]:
+        store.record("batch", {"procedure": "setup"})
+        store.record("result", {"name": "procedure", "output": outcome})
+    assert store.stats["procedures"] == 5
+    assert store.stats["procedure_writes"] == 1
+    assert store.stats["procedure_tests"] == 1
+    assert store.stats["procedure_finishes"] == 2
+    assert store.stats["procedure_keys"] == 4
+    original = store.stats.copy()
+    old = {k: v for k, v in store.stats.items() if not k.startswith("procedure_")}
+    with store.db:
+        store.db.execute("UPDATE state SET body=? WHERE name='stats'", (json.dumps(old),))
+    assert catalog(store.directory / "history.sqlite3")["stats"] == original
+    seq = store.last_id
+    store.close()
+    reopened = Store(store.directory)
+    try:
+        assert reopened.stats == original and reopened.last_id == seq
+    finally:
+        reopened.close()
+
+
 async def test_campaign_isolation_reopen_inherit_selectively(settings: Settings):
     registry = Registry(settings)
     try:
@@ -90,6 +122,36 @@ async def test_campaign_isolation_reopen_inherit_selectively(settings: Settings)
         await registry.close()
         assert registry.get(b.id).store.item("note", "scratchpad") == "learned"
         assert registry.get(c.id).store.item("procedure", "setup")["steps"] == [{"keys": ["a"]}]
+    finally:
+        await registry.close()
+
+
+async def test_checkpoint_copies_are_independent_of_inheritance(settings: Settings):
+    registry = Registry(settings)
+    try:
+        original = registry.create(NewCampaign(config=Experiment(name="Source")))
+        original.store.put("note", "scratchpad", "do not copy")
+        child = NewCampaign(config=Experiment(name="Test"), checkpoint_from=original.id)
+        with pytest.raises(ValueError, match="Stop the source"):
+            registry.create(child)
+        original.transition("stopped")
+        with pytest.raises(ValueError, match="exactly one"):
+            registry.create(child)
+        source = original.game.directory / "Sample.dat"
+        source.write_bytes(b"native checkpoint")
+        assert registry.entries()[0]["can_copy_save"]
+        first = registry.create(child)
+        second = registry.create(child.model_copy(update={"inherit_from": original.id, "inherit_notes": True}))
+        assert first.store.get("mode")["checkpoint_sha256"] == second.store.get("mode")["checkpoint_sha256"]
+        assert not first.store.items() and second.store.item("note", "scratchpad") == "do not copy"
+        assert first.info()["saves"] == ["Sample.dat"]
+        assert first.store.stats["keys"] == 0 and first.store.stats["turns"] == 0
+        (first.game.directory / source.name).write_bytes(b"changed")
+        assert source.read_bytes() == (second.game.directory / source.name).read_bytes() == b"native checkpoint"
+        (original.game.directory / "Other.dat").write_bytes(b"another save")
+        with pytest.raises(ValueError, match="exactly one"):
+            registry.create(child)
+        assert len(registry.entries()) == 3
     finally:
         await registry.close()
 

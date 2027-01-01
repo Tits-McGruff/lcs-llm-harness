@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import shutil
 import time
 from pathlib import Path
@@ -206,6 +207,7 @@ class Registry:
             stats = state.setdefault("stats", empty_stats())
             if (campaign := self.active.get(ident)) and campaign.started is not None:
                 stats["runtime"] += time.monotonic() - campaign.started
+            state["can_copy_save"] = state.get("status") == "stopped" and len(lcs.saves(path.parent / "game")) == 1
             results.append({"id": ident, **state})
         return sorted(results, key=lambda v: v["updated"], reverse=True)
 
@@ -224,6 +226,15 @@ class Registry:
     def create(self, spec: NewCampaign) -> Campaign:
         profile = self.settings.profile(spec.config.profile)
         source = self.settings.installation
+        save = None
+        if spec.checkpoint_from:
+            original = self.get(spec.checkpoint_from)
+            if original.status != "stopped" or original.game.terminal or original.controls.locked():
+                raise ValueError("Stop the source campaign at base before copying its checkpoint.")
+            candidates = lcs.saves(original.game.directory)
+            if len(candidates) != 1 or not candidates[0].is_file() or candidates[0].is_symlink():
+                raise ValueError("Choose a stopped campaign with exactly one native save.")
+            save = candidates[0]
         inherit = []
         if spec.inherit_notes or spec.inherit_procedures:
             if not spec.inherit_from:
@@ -240,6 +251,12 @@ class Registry:
         staging.mkdir()
         try:
             digest = lcs.stage(source, staging / "game")
+            save_hash = None
+            if save:
+                copied = staging / "game" / save.name
+                shutil.copyfile(save, copied)
+                with copied.open("rb") as stream:
+                    save_hash = hashlib.file_digest(stream, "sha256").hexdigest()
             staging.rename(directory)
         except Exception:
             shutil.rmtree(staging, ignore_errors=True)
@@ -248,6 +265,8 @@ class Registry:
         self.active[campaign.id] = campaign
         data = spec.config.model_dump()
         mode = {
+            "checkpoint_from": spec.checkpoint_from,
+            "checkpoint_sha256": save_hash,
             "manual": spec.manual,
             "documents": bool(spec.documents),
             "inherit_from": spec.inherit_from if spec.inherit_notes or spec.inherit_procedures else None,
@@ -259,6 +278,7 @@ class Registry:
             {"config": data, "sha256": digest, "endpoint": profile.base_url, "version": lcs.VERSION, **mode},
             state={"config": data, "mode": mode, "status": "ready"},
         )
+        campaign.game.check_saves()
         for entry in inherit:
             if (entry["kind"] == "note" and spec.inherit_notes) or (
                 entry["kind"] == "procedure" and spec.inherit_procedures

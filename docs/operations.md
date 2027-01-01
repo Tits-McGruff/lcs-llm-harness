@@ -58,9 +58,12 @@ To back up a run, stop from base, close the harness and copy the entire campaign
 python -B scripts/launch.py run --name "Trial" --turns 60 --save-at-base
 python -B scripts/launch.py list
 python -B scripts/launch.py run --resume CAMPAIGN_ID --turns 60
+python -B scripts/launch.py run --name "Independent copy" --checkpoint-from CAMPAIGN_ID --turns 60
 ```
 
 `run` owns the selected campaign until it exits. Use the dashboard instead for simultaneous control and live viewing. The optional `--save-at-base` requests the native exit at a normal turn limit if the player is at base. Otherwise the game stays open for reconnection. A resumed experiment keeps its settings. An explicit `--turns` updates the stored cap. Use `--turns 0` to remove it.
+
+Use `--checkpoint-from` to copy the single native save of a stopped campaign into a new one. This starts a separate recording and agent memory. The creation event stores the source ID and SHA-256 of the copied bytes. If the source game is resumed and saved again, later copies may have a different fingerprint. In the dashboard, choose notes, procedures and reference documents independently of the checkpoint.
 
 ## Diagnosing failures
 

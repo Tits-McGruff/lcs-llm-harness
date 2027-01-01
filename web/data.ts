@@ -15,7 +15,10 @@ export interface Experiment {
 export interface Entry {
   id: string;
   config: Experiment;
+  can_copy_save?: boolean;
   mode?: {
+    checkpoint_from?: string | null;
+    checkpoint_sha256?: string | null;
     manual: boolean;
     documents: boolean;
     inherit_from: string | null;

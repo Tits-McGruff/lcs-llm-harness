@@ -95,8 +95,12 @@ class Window:
         room = config.context - config.max_tokens
         observation = frame.describe(max_runs=24 if small or room < 6000 else 140)
         meta = f"Window start ({reason}). Verify older claims against the live screen."
-        if reason == "initial" and store.get("mode", {}).get("inherit_from"):
-            meta += " This is a new game. Inherited notes and procedures are from another campaign."
+        if reason == "initial":
+            mode = store.get("mode", {})
+            if mode.get("checkpoint_from"):
+                meta += " This experiment begins from a copy of a native save. Continue the existing game."
+            if mode.get("inherit_from"):
+                meta += " Inherited notes and procedures are from another campaign. Verify them against this screen."
         if reason == "resume":
             restore = store.latest("restore")
             last = store.latest("assistant")

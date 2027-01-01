@@ -203,6 +203,20 @@ function ActivityRow({
           {args?.guard && <div class="muted">Guard · {String(args.guard)}</div>}
           <pre>{pretty(args)}</pre>
         </details>
+      ) : e.kind === "result" && b.output.rehearsal ? (
+        <details class="call">
+          <summary>
+            Rehearsal · {b.output.matched_keys} matched · no live input{" "}
+            <ChevronDown />
+          </summary>
+          {b.output.interrupted && (
+            <div class="warntext">{b.output.interrupted}</div>
+          )}
+          <pre>{pretty(b.output.captures)}</pre>
+          <button class="time" onClick={() => seek(b.output.start_screen)}>
+            View start #{b.output.start_screen}
+          </button>
+        </details>
       ) : e.kind === "compaction" ? (
         <p>
           {describe(e)}
@@ -227,7 +241,11 @@ function ActivityFeed({ data, session, replay, seek, message }: Props) {
     .filter((e) => {
       if (e.kind === "assistant") return e.body.content || e.body.reasoning;
       if (e.kind === "result")
-        return e.body.output.error || e.body.output.skipped;
+        return (
+          e.body.output.error ||
+          e.body.output.skipped ||
+          e.body.output.rehearsal
+        );
       if (e.kind === "exit" && !e.body.code) return false;
       return ![
         "input",

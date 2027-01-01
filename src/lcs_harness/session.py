@@ -21,6 +21,7 @@ class Session:
         self.terminal: Terminal | None = None
         self.lock = asyncio.Lock()
         self.frame: Screen | None = None
+        self.frame_id = 0
         checkpoint = store.latest("checkpoint")
         self.saves: dict[str, tuple[int, int]] = {
             name: (values[0], values[1]) for name, values in (checkpoint["body"]["files"] if checkpoint else {}).items()
@@ -45,7 +46,7 @@ class Session:
         self.recent_grids.append(grid)
         self.frame = frame
         self.last_check = time.monotonic()
-        self.store.record(
+        self.frame_id = self.store.record(
             "screen", {"screen": frame.as_dict(), "origin": origin, "key": key, "batch": self.current_batch}
         )
         self.check_saves()
@@ -121,6 +122,7 @@ class Session:
     async def batch(
         self, instructions: list[Instruction], stopped: Callable[[], bool], procedure: str | None = None
     ) -> Data:
+        start = self.frame_id
         self.current_batch = self.store.record(
             "batch", {"procedure": procedure, "steps": [i.spec.model_dump(exclude_defaults=True) for i in instructions]}
         )
@@ -134,7 +136,7 @@ class Session:
             )
             if "interrupted" in result:
                 self.store.record("interruption", {"batch": self.current_batch, "reason": result["interrupted"]})
-            return result
+            return {**result, "start_screen": start, "end_screen": self.frame_id}
         except GameExited:
             startup = lcs.startup_screen(self.screen)
             self.check_saves()

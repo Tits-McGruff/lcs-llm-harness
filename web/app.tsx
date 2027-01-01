@@ -280,8 +280,9 @@ function Room({
               Campaign totals
             </span>
             <span class="small dim">
-              {session.stats.tools} tool calls · {session.stats.procedures}{" "}
-              procedure {session.stats.procedures === 1 ? "run" : "runs"}
+              {session.stats.tools} tool calls ·{" "}
+              {session.stats.procedure_finishes}/{session.stats.procedures}{" "}
+              procedures completed
             </span>
             <span class="grow" />
             {!replay && (
