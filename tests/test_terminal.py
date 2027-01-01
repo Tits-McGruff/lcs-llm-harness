@@ -143,12 +143,36 @@ def test_agent_cannot_leave_unresolved_save_menu_on_second_resume(session: Sessi
     session.check_resume()
 
 
+def base_screen() -> Screen:
+    rows = [""] * 25
+    rows[8] = "TAB - Next Squad   Z - Next Location"
+    rows[22:24] = ["FREE SPEECH", lcs.BASE]
+    return Screen(80, tuple(rows))
+
+
+@pytest.mark.parametrize("overlay", ["editor", "report", "prompt", "cursor"])
+async def test_stop_never_types_into_a_base_overlay(session: Session, monkeypatch, overlay: str):
+    assert session.terminal
+    rows = list(base_screen().lines)
+    rows[13] = lcs.TITLE
+    if overlay == "editor":
+        rows[16:18] = ["What is your new slogan?", "Draft"]
+    elif overlay == "report":
+        rows[8] = "A report from today's events"
+    elif overlay == "prompt":
+        rows[15] = "Continue?"
+    frame = Screen(80, tuple(rows), cursor=(0, 17) if overlay in {"cursor", "editor"} else None)
+    monkeypatch.setattr(session.terminal, "frame", frame)
+    assert not lcs.at_base(frame) and lcs.exit_key(frame) is None
+    with pytest.raises(ValueError, match="Return to base"):
+        await session.stop()
+    assert not session.store.latest("input") and session.screen == frame
+
+
 @pytest.mark.parametrize("previous", [True, False])
 async def test_stop_warns_if_base_exit_did_not_update_a_save(session: Session, monkeypatch, previous: bool):
     assert session.terminal
-    rows = [""] * 25
-    rows[22:24] = ["FREE SPEECH", lcs.BASE]
-    base = Screen(80, tuple(rows))
+    base = base_screen()
     if previous:
         session.directory.mkdir()
         (session.directory / "old.dat").write_bytes(b"old")

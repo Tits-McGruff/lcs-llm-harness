@@ -416,6 +416,14 @@ dialog:has(.comparison) {
   padding: 16px 22px;
   overflow-wrap: anywhere;
 }
+.compare-filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
+  gap: 8px;
+}
+.compare-filters > * {
+  min-width: 0;
+}
 .comparison section {
   border-top: 1px solid var(--line);
   padding: 10px 0;

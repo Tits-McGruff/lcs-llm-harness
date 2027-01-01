@@ -74,7 +74,7 @@ async def test_rehearsal_reports_divergence_and_leaves_drafts_unsaved(session: S
             await rehearse(session.store, wrong, draft)
 
 
-@pytest.mark.parametrize("boundary", ["exit", "process", "screen", "input", "unobserved"])
+@pytest.mark.parametrize("boundary", ["exit", "process", "screen", "input", "unobserved", "interruption"])
 async def test_rehearsal_does_not_jump_across_gaps(session: Session, boundary: str):
     start = session.frame_id
     if boundary == "screen":

@@ -198,7 +198,8 @@ class Store:
     def terminal_trace(self, after: int, limit: int) -> list[Data]:
         """Preserve lifecycle boundaries and unmatched key intents in recorded sequences."""
         rows = self.db.execute(
-            "SELECT * FROM events WHERE id>? AND kind IN ('screen','input','process','exit') ORDER BY id LIMIT ?",
+            "SELECT * FROM events WHERE id>? AND kind IN ('screen','input','process','exit','interruption') "
+            "ORDER BY id LIMIT ?",
             (after, limit),
         )
         return [unpack(row) for row in rows]

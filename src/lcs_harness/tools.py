@@ -64,10 +64,11 @@ TOOLS = [
         "play",
         "Press up to 128 keys, returning only the final screen by default. Each string is literal text "
         "or one of Enter Space Esc Tab Backspace Up Down Left Right Home End PageUp PageDown Delete Insert F1-F12. "
-        "Use text:Enter to type the word Enter. guard must appear before, after must appear at end. "
-        "inspect lists individual key positions (1-based) to also return. checks require text at those positions. "
-        "stop_on aborts on any listed text. Use checks or after for expected success. Matches ignore case.",
-        PLAY,
+        "Use text:Enter to type the word Enter. guard must be visible NOW. after must be visible at the end. "
+        "inspect lists 1-based key positions to also show. checks require text at those positions. "
+        "stop_on aborts on any listed text. Text matches ignore case. "
+        "Set save_as to a new name to keep this batch as a procedure if it completes.",
+        {**PLAY, "save_as": STRING},
         ["keys"],
     ),
     tool(
@@ -96,7 +97,9 @@ TOOLS = [
     ),
     tool(
         "procedure",
-        "Save or overwrite named reusable play steps. run executes by name once per supplied row, default once. "
+        'Repeat a saved route with {"action":"run","name":"visit"}. save writes or replaces named steps. '
+        "guard checks text BEFORE that step. after checks text AFTER it. Use literal screen text. "
+        "run executes once per row, default once. "
         'Use {letter} in strings with args {"letter":"a"} or rows [{"letter":"a"},{"letter":"b"}]. '
         "when skips a step unless text appears. capture collects nonblank rows after optional keys. "
         'Optional columns {"status":[21,30]} use 1-based inclusive bounds. group_by counts by column. '
@@ -121,6 +124,17 @@ TOOLS = [
         ["summary"],
     ),
 ]
+
+
+class PlayRequest(Step):
+    save_as: str | None = None
+
+    def prepare(self, store: Store) -> Procedure:
+        if self.save_as is not None:
+            name = valid_name(self.save_as)
+            if store.item("procedure", name) is not None:
+                raise ValueError(f"Procedure {name!r} already exists. Use procedure run to repeat or save to edit it.")
+        return Procedure(steps=[Step.model_validate(self.model_dump(exclude={"save_as"}))])
 
 
 class ProcedureRequest(Strict):
@@ -168,9 +182,9 @@ class Handoff(Strict):
     summary: str = Field(min_length=1, max_length=4000)
 
 
-def validate(name: str, args: Any) -> Step | Memory | ProcedureRequest | Observation | Handoff:
+def validate(name: str, args: Any) -> PlayRequest | Memory | ProcedureRequest | Observation | Handoff:
     if name == "play":
-        return Step.model_validate(args)
+        return PlayRequest.model_validate(args)
     if name == "memory":
         return Memory.model_validate(args)
     if name == "procedure":

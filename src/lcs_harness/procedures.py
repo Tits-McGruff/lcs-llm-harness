@@ -167,7 +167,7 @@ async def execute(
         if step.when and not matches(screen, step.when):
             continue
         if step.guard and not matches(screen, step.guard):
-            return finish(f"Step {number} requires {step.guard!r}")
+            return finish(f"Step {number} guard needs {step.guard!r} BEFORE its keys. Use after for a destination.")
         for index, key in enumerate(instruction.keys, 1):
             if stopped():
                 return finish("Operator interrupted the batch")
@@ -187,7 +187,7 @@ async def execute(
                 if check.at == index and not matches(screen, check.expect):
                     return finish(f"Expected {check.expect!r} after key {result['sent']}")
         if step.after and not matches(screen, step.after):
-            return finish(f"Step {number} expected {step.after!r}")
+            return finish(f"Step {number} expected {step.after!r} AFTER its keys. Check the literal screen text.")
         if c := step.capture:
             result["captures"].append(c.read(screen))
     return finish()

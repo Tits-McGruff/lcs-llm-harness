@@ -23,6 +23,23 @@ A play call is an ordered batch. It returns only the last observation unless `in
 
 Here Space opens a new game, six letters enter a world name and Enter confirms it. If a saved world exists the batch stops before typing a name. A failed check also skips pending calls in the same response. Previously sent keys stay sent. Each settled observation, even for an ignored key, is recorded. The result includes the event IDs `start_screen` and `end_screen`. Very brief repaints between observations may not be sampled.
 
+### Learn a route while playing
+
+Add `save_as` to a play call to keep an uninterrupted batch. For example, a player who knows how to open and close the roster can inspect the second screen and keep all four keys, including the checks, for future visits.
+
+```json
+{
+  "keys": ["R", "1", "Enter", "Enter"],
+  "guard": "R - Review",
+  "checks": [{"at": 2, "expect": "Active Liberals"}],
+  "inspect": [2],
+  "after": "TAB - Next Squad",
+  "save_as": "visit_roster"
+}
+```
+
+The player can then call `procedure` with `{"action":"run","name":"visit_roster"}`. Saving a batch requires a new name and at least one sent key. An invalid or existing name rejects the call before input. An interruption leaves the library unchanged. To edit the route or add parameters, read the saved steps and use `procedure` with `action` set to `save`. Completion means the specified checks passed. Choose meaningful checks and verify the resulting screen.
+
 Use `Enter Space Esc Tab Backspace Up Down Left Right Home End PageUp PageDown Delete Insert F1` through `F12`, or printable ASCII. Named keys ignore case. `text:Tab` types three letters. Use simple letters, digits, spaces, underscore or hyphen for save names. LCS interprets these as local filenames. The harness blocks path syntax and reserved file names on this prompt.
 
 ## Durable notes
@@ -103,7 +120,7 @@ The player can rehearse a stored procedure or a draft using exactly the same int
 {"action":"test","at":123,"steps":[{"guard":"Roster","keys":["{letter}"],"after":"Profile"}],"args":{"letter":"a"}}
 ```
 
-Rehearsal returns the number of matched keys, captures, inspections, the last historical screen reached and the unchanged live screen. It sends zero keys. A key must match the next recorded input exactly and have an observation in the same batch. The first divergence, missing receipt, intervening redraw or process boundary stops the test. A successful rehearsal only describes the recorded sequence. Keep the live guards in place. The journal records the test request and outcome, while a draft leaves the procedure library untouched.
+Rehearsal returns the number of matched keys, captures, inspections, the last historical screen reached and the unchanged live screen. It sends zero keys. A key must match the next recorded input exactly and have an observation in the same batch. The first divergence, missing receipt, interruption, intervening redraw or process boundary stops the test. A successful rehearsal only describes the recorded sequence. Keep the live guards in place. The journal records the test request and outcome, while a draft leaves the procedure library untouched.
 
 ## Context management
 

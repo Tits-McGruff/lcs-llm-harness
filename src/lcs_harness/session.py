@@ -79,7 +79,7 @@ class Session:
                 and loader.lines[3].startswith("B - NEW GAME")
             ):
                 loaded = await self.press("a", "restore")
-                if not loaded.lines[0].startswith(lcs.LOAD) and lcs.TITLE not in loaded.text:
+                if not loaded.lines[0].startswith(lcs.LOAD) and not lcs.at_title(loaded):
                     checkpoint = self.store.latest("checkpoint")
                     self.store.record(
                         "restore", {"name": only_name, "checkpoint": checkpoint["id"] if checkpoint else None}
@@ -90,7 +90,7 @@ class Session:
 
     def check_resume(self) -> None:
         """Recheck even on a second Resume or a reattached process at an unresolved save menu."""
-        if not (lcs.TITLE in self.screen.text or self.screen.lines[0].startswith(lcs.LOAD)):
+        if not (lcs.at_title(self.screen) or self.screen.lines[0].startswith(lcs.LOAD)):
             return
         if len(self.saves) > 1:
             raise ValueError("Multiple saves found. Take control and choose the correct save.")

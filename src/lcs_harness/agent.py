@@ -14,12 +14,12 @@ from .config import Profile
 from .context import LoopGuard, Window, clip, user
 from .inference import Inference
 from .memory import Memory
-from .procedures import Procedure, Step, compile_steps
+from .procedures import Procedure, compile_steps
 from .rehearsal import rehearse
 from .screen import GameExited
 from .session import Session
 from .store import Data, encode
-from .tools import Handoff, Observation, ProcedureRequest, validate
+from .tools import Handoff, Observation, PlayRequest, ProcedureRequest, validate
 
 
 def context_error(exc: Exception) -> bool:
@@ -138,8 +138,14 @@ class Agent:
             if spec.first != 1 or spec.last is not None:
                 frame = frame.rows(spec.first, spec.last or len(frame.lines))
             return {"final": frame.describe(max_runs=2000)}
-        if isinstance(spec, Step):
-            return await self.session.batch(compile_steps(Procedure(steps=[spec])), self.stop.is_set)
+        if isinstance(spec, PlayRequest):
+            route = spec.prepare(self.store)
+            result = await self.session.batch(compile_steps(route), self.stop.is_set)
+            if spec.save_as and result.get("sent") and "interrupted" not in result:
+                revision = self.store.put("procedure", spec.save_as, route.model_dump(exclude_defaults=True))
+                result["saved"] = {"name": spec.save_as, "revision": revision}
+                result["repeat_with_procedure"] = {"action": "run", "name": spec.save_as}
+            return result
         assert isinstance(spec, ProcedureRequest)
         outcome = spec.resolve(self.store)
         if isinstance(outcome, Procedure):

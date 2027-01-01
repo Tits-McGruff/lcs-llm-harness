@@ -2,6 +2,8 @@
 
 ## Starting and stopping
 
+LCS keeps its base commands visible behind some prompts. A daily report replaces the squad navigation line, and the slogan editor displays a cursor. Stop requires an unobstructed base menu to save. If it refuses, take control, read the prompt and finish or dismiss it before stopping again. In the slogan editor, Escape can enter a literal control character.
+
 Run `Start.cmd`, `Phone.cmd` or `Doctor.cmd` from this checkout. The wrappers use the system Python only to bootstrap the locked Python 3.15 environment. Run `python -B scripts/launch.py serve --port 8766 --open` to change the default port. After setup you can use `.venv\Scripts\lcs-harness.exe` directly.
 
 A dashboard process owns the data directory. Opening Start again can reuse that running server. Each opened campaign also has an exclusive process lock. Multiple games can run, but the model server may serialize requests, evict models or run out of memory. Start with one active agent. Closing the browser has no effect on play. Ctrl+C in the server terminal pauses the agents and detaches the console readers. Use the dashboard's Stop control at base first if you want a native checkpoint and no open games.

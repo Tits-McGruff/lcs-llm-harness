@@ -57,11 +57,25 @@ def saves(directory: Path) -> list[Path]:
 
 
 def at_base(frame: Screen) -> bool:
-    return len(frame.lines) == 25 and BASE in frame.lines[23] and "FREE SPEECH" in frame.lines[22]
+    # LCS leaves the footer visible during daily reports and the slogan editor.
+    # An X there acknowledges a message or edits text instead of saving.
+    return (
+        len(frame.lines) == 25
+        and frame.cursor is None
+        and "TAB - Next Squad" in frame.lines[8]
+        and not any(line.strip() for line in frame.lines[14:18])
+        and "FREE SPEECH" in frame.lines[22]
+        and BASE in frame.lines[23]
+    )
+
+
+def at_title(frame: Screen) -> bool:
+    # Custom slogans and other editable text may contain the same words.
+    return TITLE in (frame.lines[20] if len(frame.lines) == 25 else frame.lines[0])
 
 
 def startup_screen(frame: Screen) -> str | None:
-    if TITLE in frame.text:
+    if at_title(frame):
         return "title"
     if FOUNDER in frame.text and "HISTORY:" in frame.text and "when ready to begin" in frame.text:
         return "founder setup"
@@ -71,7 +85,7 @@ def startup_screen(frame: Screen) -> str | None:
 def exit_key(frame: Screen) -> str | None:
     if at_base(frame):
         return "x"
-    if TITLE in frame.text or frame.lines[0].startswith(LOAD):
+    if at_title(frame) or frame.lines[0].startswith(LOAD):
         return "Esc"
     return None
 
@@ -91,7 +105,7 @@ async def ready(terminal: Terminal, reattached: bool, timeout: float = 20) -> Sc
     end = time.monotonic() + timeout
     while time.monotonic() < end:
         screen = await terminal.read()
-        if (reattached and screen.text.strip() and VERSION in screen.title) or TITLE in screen.text:
+        if (reattached and screen.text.strip() and VERSION in screen.title) or at_title(screen):
             if VERSION not in screen.title:
                 raise ValueError(f"Expected LCS {VERSION}, found {screen.title!r}")
             return screen

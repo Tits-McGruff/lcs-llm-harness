@@ -130,6 +130,37 @@ async def test_existing_checkpoint_and_ambiguous_menu(short_path: Path, monkeypa
             await child.control("manual")
             assert lcs.at_base(child.game.screen) and child.store.latest("restore")
             assert not child.store.items()
+            player = Agent(child.game, settings.profile(child.store.config.profile))
+            visit = await player.dispatch(
+                "play",
+                {
+                    "keys": ["R", "1", "Enter", "Enter"],
+                    "guard": "R - Review",
+                    "checks": [{"at": 2, "expect": "Active Liberals"}],
+                    "inspect": [2],
+                    "after": "TAB - Next Squad",
+                    "save_as": "roster",
+                },
+            )
+            assert visit["sent"] == 4 and "Active Liberals" in visit["inspected"][0]["screen"]
+            assert lcs.at_base(child.game.screen)
+            before = child.store.last_id
+            rehearsal = await player.dispatch(
+                "procedure", {"action": "test", "at": visit["start_screen"], "name": "roster"}
+            )
+            assert rehearsal["matched_keys"] == 4 and rehearsal["sent"] == 0 and child.store.last_id == before
+            repeat = await player.dispatch("procedure", {"action": "run", "name": "roster"})
+            assert repeat["inspected"] == rehearsal["inspected"] == visit["inspected"]
+            assert lcs.at_base(child.game.screen)
+            await child.manual_keys(["s"])
+            assert child.game.screen.cursor and "slogan?" in child.game.screen.text
+            last_key = child.store.latest("input")
+            with pytest.raises(ValueError, match="Return to base"):
+                await child.control("stop")
+            assert child.store.latest("input") == last_key
+            await child.control("manual")
+            await child.manual_keys(["Trial", "Enter"])
+            assert lcs.at_base(child.game.screen)
             await child.control("stop")
         finally:
             if process := WindowsTerminal.existing(child.game.directory / lcs.EXECUTABLE):
