@@ -23,6 +23,16 @@ Both trials ended with normal native saves. A separate read of the starting and 
 
 The audit pilot used a neutral system message with an explicitly directed task, seed 123, temperature 0.4, 32,768 context, 4,096 maximum output per response, and limits of five game days, 380 active seconds, 19,000 output tokens or 48 turns. The single-slot llama.cpp build 13526 used Q8 K/V, a 7,168 MiB expert cache and 2,048 batch and microbatch. For the equivalent current design use the [runner](experiments.md) with `--design audit --successor OTHER_SAVE_ID --seeds 123 --seconds 380 --turns 48 --days 5 --output 19000 --max-tokens 4096 --slice-seconds 295`. The specific private saves and model-authored source are intentionally excluded.
 
+## What the later journals show
+
+A second directed Qwen4 audit on build 13880 produced five verified dates for the author in 13 turns and seven for the successor in 10 turns. The successor ran the inherited script ten times across four shell commands. Checking each dated record against screens and output recovered successful work that a later error in the same command had obscured.
+
+In a separate eight-trial comparison, all four Qwen4 trials attempted shell work. Each ended after 9–14 turns when Windows commit headroom fell to 12,190–12,250 MiB against a 12,288 MiB threshold. Guest peaks were 24.62–38.98 MiB under the then-current 512 MiB limit. The four GPT-OSS 20B trials reached 130 turns apiece without a shell call. The previous guard policy recorded 75 pre-input refusals and 41 missed final predictions. Unequal exposure prevents a fair model ranking.
+
+Only one of those eight trials had two comparable save measurements. The last base was January 27, 2009 and the last eligible save was January 26. Both showed $447, down $60 from January 1. The other seven trials had baseline evidence only.
+
+In the neutral three-hour Qwen4 trial, the agent saved and quit after 88 minutes 22 seconds of active play and 280 turns. The original runner recorded a clean process exit with `failed: false`. The tool result, input and exit events establish a premature agent exit. Twenty length-limited responses used 81,920 of 224,620 generated tokens (36.5%). Turns 68–78 repeated the same messages, fixed seed and identical reasoning without a tool call. The 34 context resets comprised four worker lease changes, six voluntary compactions, five automatic rebuilds and 19 incomplete-response recoveries. These are observations from the original trial before the recovery change.
+
 ## Memory and template checks
 
 A synthetic two-step task tests a guarded batch with one intermediate observation and a fact extracted into memory. Each successful first step gets two continuations, with and without a returned reasoning field. These short probes use a real endpoint. Their generation rates are useful for screening. They are sensitive to prompt length, caching, server build and the number of generated tokens.

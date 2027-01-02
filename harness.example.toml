@@ -12,9 +12,10 @@ port = 8765
 # uncomment the distribution name and change it to match your installation.
 [workspace]
 # wsl_distribution = "LCS-Docker"
-memory_mib = 512
-cpus = 1
-timeout = 45
+memory_mib = 4096
+# cpus = 8          # omit for normal OS scheduling
+pids_limit = 1024   # 0 disables the Docker PID limit
+timeout = 1800      # seconds, 0 for no deadline
 
 # Override a built-in profile or add a new table. These settings are operator-only.
 [profiles."llama.cpp"]
@@ -30,6 +31,13 @@ include_usage = true
 stream = true
 # key_env = "LLAMA_API_KEY"
 # extra_body = { top_k = 20, min_p = 0.0, repeat_penalty = 1.0 }
+
+# Optional local worker from an existing, trusted agent_workload configuration.
+# [profiles."Qwen4 bounded"]
+# native_config = 'bench.local.json'
+# native = "q4bounded"
+# model = "Qwen4-35B-A3B-Q4_K_M"
+# context = 32768
 
 [profiles."LM Studio"]
 base_url = "http://127.0.0.1:1234/v1"

@@ -14,6 +14,15 @@ Windows and accepts keys only while this shell command is running.
 import json as _json
 import socket as _socket
 import sys as _sys
+import warnings as _warnings
+
+
+class PlayInterrupted(RuntimeError):
+    """This batch stopped. result contains sent, text and the screen event IDs."""
+
+    def __init__(self, result):
+        super().__init__(result["interrupted"])
+        self.result = result
 
 
 def _call(method, **arguments):
@@ -43,12 +52,13 @@ def screen(at=None):
 def play(keys, guard=None, *, after=None, stop_on=(), checks=(), inspect=(), details=False):
     """Press keys, returning the resulting plain text. Pass a single key or a list.
 
-    guard must be visible before, after at the end. Matching ignores case.
+    Optional guard must be visible before the first key. Matching ignores case.
+    after is advisory. A miss warns or sets result["mismatch"] with details=True.
     checks=[{"at":1,"expect":"Name"}] checks after key 1. stop_on=["Warning"]
-    halts on any match. details=True returns a dict including sent, inspected,
+    stops this batch on a match. details=True returns a dict with sent, inspected,
     start_screen, end_screen and final. inspect=[1,3] selects intermediate screens.
-    Interrupted batches raise RuntimeError and halt further input for this command.
-    Maximum 128 individual keys across calls. Special names include Enter, Space,
+    Catch PlayInterrupted (a RuntimeError), inspect exc.result or screen() and continue.
+    Special names include Enter, Space,
     Esc, Tab, Backspace, Up, Down, Left, Right, PageUp, PageDown and F1 to F12.
     """
     result = _call(
@@ -60,12 +70,16 @@ def play(keys, guard=None, *, after=None, stop_on=(), checks=(), inspect=(), det
         checks=list(checks),
         inspect=list(inspect),
     )
+    if "interrupted" in result:
+        raise PlayInterrupted(result)
+    if "mismatch" in result and not details:
+        _warnings.warn(result["mismatch"], stacklevel=2)
     return result if details else result["text"]
 
 
-def history(query="", *, before=None, limit=10):
-    """List prior terminal observations newest first, up to 20. Read full details with grid(at=id)."""
-    return _call("history", query=query, before=before, limit=limit)
+def history(query="", *, before=None, after=0, limit=10):
+    """List screens newest first. Event ID bounds are exclusive. Use limit=None for all matches."""
+    return _call("history", query=query, before=before, after=after, limit=limit)
 
 
 def memory(action, **kwargs):

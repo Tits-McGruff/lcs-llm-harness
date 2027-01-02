@@ -41,7 +41,8 @@ def main() -> None:
         if not args.game or args.test_save.suffix.casefold() != ".dat" or not args.test_save.is_file():
             parser.error("--test-save requires --game and an existing LCS .dat file")
         os.environ["LCS_TEST_SAVE"] = str(args.test_save.resolve())
-    uv = setup(dev=True)
+    uv = setup()
+    run(uv, "sync", "--locked")
     npm = javascript(force=args.ci)
     run(uv, "lock", "--check")
     run(npm, "run", "check", cwd=WEB)

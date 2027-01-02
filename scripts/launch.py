@@ -22,7 +22,8 @@ def uv_path() -> Path:
         return Path(installed)
     folder = TOOLS / "bootstrap"
     local = folder / ("bin/uv.exe" if os.name == "nt" else "bin/uv")
-    if not local.exists():
+    scripts = folder / "Scripts" / "uv.exe"
+    if not local.exists() and not scripts.exists():
         print("Installing uv into .tooling for this checkout...", flush=True)
         run(
             sys.executable,
@@ -36,11 +37,17 @@ def uv_path() -> Path:
             folder,
             f"uv=={UV_VERSION}",
         )
-    if not local.exists() and (folder / "Scripts" / "uv.exe").exists():
-        return folder / "Scripts" / "uv.exe"
+    if not local.exists() and scripts.exists():
+        return scripts
     if not local.exists():
         raise RuntimeError("Install uv on PATH and rerun the launcher.")
     return local
+
+
+def dashboard_ready() -> bool:
+    bundle = ROOT / "src" / "lcs_harness" / "static" / "app.js"
+    sources = [*WEB.glob("*.ts"), *WEB.glob("*.tsx"), *WEB.glob("*.json")]
+    return bundle.is_file() and all(p.stat().st_mtime <= bundle.stat().st_mtime for p in sources)
 
 
 def javascript(*, force: bool = False) -> Path:
@@ -51,28 +58,26 @@ def javascript(*, force: bool = False) -> Path:
     stamp = WEB / "node_modules" / ".package-lock.json"
     if force or not stamp.exists() or stamp.stat().st_mtime < lock.stat().st_mtime:
         run(npm, "ci", "--no-audit", "--no-fund", cwd=WEB)
-    bundle = ROOT / "src" / "lcs_harness" / "static" / "app.js"
-    sources = [*WEB.glob("*.ts"), *WEB.glob("*.tsx"), *WEB.glob("*.json")]
-    if force or not bundle.exists() or any(p.stat().st_mtime > bundle.stat().st_mtime for p in sources):
+    if force or not dashboard_ready():
         run(npm, "run", "build", cwd=WEB)
     return Path(npm)
 
 
-def setup(dev: bool = False) -> Path:
+def setup() -> Path:
     os.environ.setdefault("UV_CACHE_DIR", str(TOOLS / "uv-cache"))
     os.environ.setdefault("npm_config_cache", str(TOOLS / "npm-cache"))
     os.environ.setdefault("UV_LINK_MODE", "copy")
-    uv = uv_path()
-    run(uv, "sync", "--locked", *([] if dev else ["--no-dev", "--inexact"]))
-    return uv
+    return uv_path()
 
 
 def main() -> int:
     try:
-        setup()
-        javascript()
-        python = ROOT / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-        return subprocess.call([str(python), "-m", "lcs_harness", *sys.argv[1:]], cwd=ROOT)
+        uv = setup()
+        if not dashboard_ready():
+            javascript()
+        return subprocess.call(
+            [uv, "run", "--locked", "--no-dev", "python", "-B", "-m", "lcs_harness", *sys.argv[1:]], cwd=ROOT
+        )
     except (OSError, RuntimeError, subprocess.CalledProcessError) as exc:
         print(f"Setup failed. {exc}", file=sys.stderr)
         return 1

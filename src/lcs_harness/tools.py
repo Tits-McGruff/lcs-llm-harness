@@ -26,25 +26,23 @@ STRING = {"type": "string"}
 INTEGER = {"type": "integer"}
 STRINGS = {"type": "array", "items": STRING}
 PLAY = {
-    "keys": {**STRINGS, "maxItems": 128},
-    "guard": STRING,
+    "keys": STRINGS,
     "after": STRING,
-    "stop_on": {**STRINGS, "maxItems": 12},
-    "inspect": {"type": "array", "items": INTEGER, "maxItems": 12},
+    "stop_on": STRINGS,
+    "inspect": {"type": "array", "items": INTEGER},
     "checks": {
         "type": "array",
-        "maxItems": 20,
         "items": {"type": "object", "properties": {"at": INTEGER, "expect": STRING}, "required": ["at", "expect"]},
     },
 }
 TOOLS = [
     tool(
         "play",
-        "Press up to 128 keys, returning only the final screen by default. Each string is literal text "
+        "Send keys in order. Returns sent count and actual final screen. Each string is literal text "
         "or one of Enter Space Esc Tab Backspace Up Down Left Right Home End PageUp PageDown Delete Insert F1-F12. "
-        "Use text:Enter to type the word Enter. guard must be visible NOW. after must be visible at the end. "
-        "inspect lists 1-based key positions to also show. checks require text at those positions. "
-        "stop_on aborts on any listed text. Text matches ignore case.",
+        "Use text:Enter to type the word Enter. Optional after reports a mismatch on the final screen. "
+        "inspect shows screens at 1-based positions. checks stop on missing text at a position. "
+        "stop_on stops on any listed text. Text matches ignore case.",
         PLAY,
         ["keys"],
     ),
@@ -76,7 +74,8 @@ TOOLS = [
     tool(
         "shell",
         "Run Bash in persistent /workspace with offline CPython. Use cat > file.py <<'PY' then newline, code, newline, PY on its own line. Run python file.py. "
-        "from lcs import screen, play, grid, history, memory. screen() returns text, play(['r','Enter'], guard='visible text') returns new text. "
+        "from lcs import screen, play, grid, history, memory. screen() returns text, play(['r','Enter']) returns new text. "
+        "Timeout defaults to 30 minutes (operator configurable). Large output stays in a file. "
         "help via python -c 'import lcs; help(lcs)'. Only software/ transfers to other campaigns. Keep world data outside software/.",
         {"command": STRING},
         ["command"],

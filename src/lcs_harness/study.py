@@ -15,10 +15,13 @@ from pydantic import Field, model_validator
 from . import docker, lcs
 from .campaign import Campaign, Registry
 from .config import Experiment, NewCampaign, Profile, Strict
-from .evaluate import report
+from .evaluate import report, trial_outcome
+from .progress import observe
 from .provenance import build
 from .qualification import digest
 from .store import Data, encode
+
+DONE_OUTCOMES = {"victory", "budget_exhausted", "stopped"}
 
 
 class Budget(Strict):
@@ -43,7 +46,7 @@ class Study(Strict):
     budget: Budget
     arms: list[Arm] = Field(min_length=1, max_length=200)
     seeds: list[int] = Field(min_length=1, max_length=100)
-    slice_seconds: int = Field(300, ge=30, le=900)
+    slice_seconds: int = Field(300, ge=0)
 
     @model_validator(mode="after")
     def order(self) -> Self:
@@ -84,10 +87,15 @@ def compact(result: Data) -> Data:
         k: result[k]
         for k in (
             "reason",
+            "outcome",
+            "length_token_fraction",
             "active_seconds",
             "wall_seconds",
             "prefill",
             "stats",
+            "first_base",
+            "last_base",
+            "trial",
             "last_observed",
             "milestones",
             "manual",
@@ -96,6 +104,8 @@ def compact(result: Data) -> Data:
             "days",
             "generation_tps",
             "audits",
+            "audit_records",
+            "software_attribution",
             "cache_fraction",
             "unpaired_tools",
             "unconfirmed_inputs",
@@ -185,6 +195,7 @@ class Trial:
                         "image": docker.image(),
                         "memory_mib": registry.settings.workspace.memory_mib,
                         "cpus": registry.settings.workspace.cpus,
+                        "pids_limit": registry.settings.workspace.pids_limit,
                         "timeout": registry.settings.workspace.timeout,
                     },
                 },
@@ -254,7 +265,6 @@ class Trial:
         self.save(date=start["body"].get("date"))
         c.override = profile
         deadline = self.limits.seconds - spent
-        cap = min(deadline, self.study.slice_seconds) if self.native else deadline
         began = time.monotonic()
         await c.control("start", study=True)
         if not self.permit.is_set() or c.study_stopped:
@@ -264,12 +274,18 @@ class Trial:
         agent = c.agent
         task = c.task
         assert agent and task
-        agent.boundary = self.budget
+
+        def boundary() -> str:
+            if self.native and self.study.slice_seconds and time.monotonic() - began >= self.study.slice_seconds:
+                return "lease slice"
+            return self.budget()
+
+        agent.boundary = boundary
         agent.output_cap = self.limits.output
         agent.key_cap = self.limits.keys
-        finished, _ = await asyncio.wait([task], timeout=cap)
-        timed_out = not finished
-        if timed_out:
+        # Relinquish a lease between turns, never in the middle of a tool call.
+        finished, _ = await asyncio.wait([task], timeout=deadline)
+        if not finished:
             agent.interrupt()
         await asyncio.shield(task)
         used = spent + time.monotonic() - began
@@ -283,7 +299,7 @@ class Trial:
             return await self.finish(reason)
         if used >= self.limits.seconds:
             return await self.finish("wall budget")
-        if timed_out:
+        if c.reason == "lease slice":
             self.save(state="yielded")
             return {"state": "yielded"}
         exit_event = c.store.latest("exit")
@@ -298,23 +314,74 @@ class Trial:
             self.save(state="recover", recoveries=self.info["recoveries"] + 1)
             c.store.record("recovery", {"reason": c.reason, "attempt": self.info["recoveries"]})
             return {"state": "recover"}
+        if self.native:
+            # The monitor can supply the actual failure after the worker exits.
+            return {"state": "finished", "reason": c.reason or c.status}
         return await self.finish(c.reason or c.status)
 
-    async def finish(self, reason: str) -> Data:
+    async def finish(self, reason: str, *, failed: bool = False) -> Data:
         c = self.c
-        if not c.store.latest("trial_end"):
-            c.store.record(
-                "trial_end", {"reason": reason, "active_seconds": self.consumed(), "screen": c.game.frame_id}
+        if not self.permit.is_set() or c.study_stopped:
+            self.save(state="operator")
+            return {"state": "operator"}
+        if previous := c.store.latest("trial_end"):
+            reason = previous["body"]["reason"]
+        else:
+            exit_event = c.store.latest("exit") if c.status == "stopped" else None
+            last_input = c.store.latest("input")
+            last_result = c.store.latest("result")
+            agent_exit = bool(
+                last_input
+                and last_result
+                and last_input["body"]["origin"] == "agent"
+                and last_result["body"]["output"].get("exit")
+                and last_result["body"].get("tool")
+                and last_result["body"]["tool"] < last_input["id"] < last_result["id"]
             )
-        summary = self.analyze()
-        if c.game.frame and (lcs.at_base(c.game.screen) or lcs.at_title(c.game.screen)):
+            error = c.store.latest("error")
+            outcome = trial_outcome(
+                reason,
+                failed or bool(error and error["body"].get("message") == reason),
+                exit_event["body"] if exit_event else None,
+                agent_exit,
+            )
+            c.store.record(
+                "trial_end",
+                {
+                    "reason": reason,
+                    "outcome": outcome,
+                    "failed": outcome not in DONE_OUTCOMES,
+                    "backend_failure": failed,
+                    "active_seconds": self.consumed(),
+                    "screen": c.game.frame_id,
+                },
+            )
+        if c.game.terminal:
             try:
+                # Only leave recognized read-only views, never confirm a selection.
+                async with c.controls:
+                    for _ in range(2):
+                        await c.game.refresh()
+                        frame = c.game.screen
+                        if (
+                            not self.permit.is_set()
+                            or frame.cursor
+                            or getattr(c.game.terminal, "unsettled", False)
+                            or observe(frame).get("view") not in {"roster", "review", "agenda"}
+                        ):
+                            break
+                        await c.game.press("Enter", "cleanup")
                 await c.control("stop", study=True)
             except ValueError as exc:
                 self.save(cleanup=str(exc))
-        self.save(state="done", summary=summary, live_menu=c.game.terminal is not None)
+        summary = self.analyze()
+        outcome = summary["outcome"]
+        state = "done" if outcome in DONE_OUTCOMES else "failed"
+        if state == "failed":
+            self.info["error"] = reason
+        self.save(state=state, outcome=outcome, summary=summary, live_menu=c.game.terminal is not None)
         c.study_gate = None
-        return {"state": "done", "summary": summary}
+        return {"state": state, "summary": summary}
 
     def analyze(self) -> Data:
         result = report(self.c.store.directory / "history.sqlite3")

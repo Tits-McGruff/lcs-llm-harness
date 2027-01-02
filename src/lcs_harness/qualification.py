@@ -2,7 +2,10 @@
 
 import asyncio
 import hashlib
+import importlib
 import json
+import sys
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -27,7 +30,7 @@ MESSAGES = [
 ]
 TASK = """This is an isolated test of a fictional terminal interface.
 Open Active Liberals, inspect that screen and return to base in ONE play call.
-The keys are r, 1, Enter, Enter. Inspect the second key only. Guard on "Base".
+The keys are r, 1, Enter, Enter. Inspect the second key only.
 Use exactly these keys. Make no other calls until you receive the result.
 Then use a single memory write call with name report and text containing only the name of the idle person from the inspection. This is the second and final step.
 <screen>
@@ -39,6 +42,22 @@ Active Liberals
 A - Ivy       Active
 B - Robin     Idle
 C - Kit       Active"""
+
+
+def adapter(filename: Path) -> tuple[Any, Data]:
+    """Import only from the operator's local configuration, never from a campaign."""
+    setup = json.loads(filename.read_text(encoding="utf-8-sig"))
+    configured = Path(setup["benchmarks"])
+    folder = filename.parent / configured
+    if not folder.is_dir() and not configured.is_absolute():
+        folder = configured  # Older CLI settings used the launch directory.
+    folder = folder.resolve(strict=True)
+    if str(folder) not in sys.path:
+        sys.path.insert(0, str(folder))
+    module = importlib.import_module("agent_workload")
+    if not module.__file__ or Path(module.__file__).resolve().parent != folder:
+        raise ValueError("Restart the dashboard before switching inference checkouts")
+    return module, setup
 
 
 def digest(value: Any) -> str:
@@ -100,11 +119,12 @@ def grade(response: Data, index: int) -> tuple[Data, bool]:
             if index == 0 and name == "play":
                 from .screen import expand_keys
 
-                correct = (
-                    [k.casefold() for k in expand_keys(args["keys"])] == ["r", "1", "enter", "enter"]
-                    and args.get("inspect") == [2]
-                    and args.get("guard", "").lower() == "base"
-                )
+                correct = [k.casefold() for k in expand_keys(args["keys"])] == [
+                    "r",
+                    "1",
+                    "enter",
+                    "enter",
+                ] and args.get("inspect") == [2]
             if index == 1 and name == "memory":
                 correct = (
                     args.get("action") == "write"

@@ -57,7 +57,7 @@ async def test_create_reattach_save_and_reload(short_path: Path):
         assert isinstance(session.terminal, WindowsTerminal) and session.terminal.reattached
         # Some runs of 4.12.68 exit on founder acceptance. Exercise exactly the
         # agent's bounded startup recovery and require a real native save below.
-        accept = PlayRequest(keys=["Space"], guard=lcs.FOUNDER)
+        accept = PlayRequest(keys=["Space"])
         for attempt in range(3):
             if attempt:
                 for k in expand_keys(["Space", "Trial"]):
@@ -135,7 +135,6 @@ async def test_existing_checkpoint_and_ambiguous_menu(short_path: Path, monkeypa
                 "play",
                 {
                     "keys": ["R", "1", "Enter", "Enter"],
-                    "guard": "R - Review",
                     "checks": [{"at": 2, "expect": "Active Liberals"}],
                     "inspect": [2],
                     "after": "TAB - Next Squad",

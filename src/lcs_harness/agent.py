@@ -20,6 +20,7 @@ from .delivery import receipt, watermark
 from .inference import Inference
 from .memory import Memory
 from .provenance import manifest
+from .qualification import adapter
 from .screen import GameExited
 from .session import Session
 from .store import Data, encode
@@ -63,6 +64,18 @@ class Agent:
         self.key_cap: int | None = None
         self.phase = "ready"
         self.previous_request: list[Data] = []
+        previous = self.store.latest("assistant")
+        self.last_length: Data = {}
+        if (
+            previous
+            and previous["body"].get("finish") == "length"
+            and not any(
+                (self.store.latest(kind) or {}).get("id", 0) > previous["id"]
+                for kind in ("manual_boundary", "message", "config", "restore")
+            )
+        ):
+            # A lease change does not erase an unfinished turn.
+            self.last_length = previous["body"]
 
     def interrupt(self) -> None:
         self.stop.set()
@@ -97,19 +110,29 @@ class Agent:
                     break
                 shared += 1
             config = self.config
+            # Keep transport retries identical. Only a completed, truncated
+            # generation advances the recovery seed, even across worker leases.
+            retry = self.last_length.get("length_streak", 1) if self.last_length else 0
+            seed = config.seed if config.seed is not None else self.profile.extra_body.get("seed")
+            if retry and type(seed) is int and seed >= 0:
+                seed = (seed + retry) % (2**31)
+                config = config.model_copy(update={"seed": seed})
             if self.output_cap:
                 limit = min(config.max_tokens, self.output_cap - self.store.stats["completion"])
                 if limit < 64:
                     return None
                 config = config.model_copy(update={"max_tokens": limit})
+            prompt_hash = hashlib.sha256(encode(self.window.messages).encode()).hexdigest()
             request = self.store.record(
                 "request",
                 {
                     "delivery": self.window.delivery.state(),
                     "shared_messages": shared,
                     "max_tokens": config.max_tokens,
+                    "seed": seed,
+                    "length_retry": retry,
                     "append": self.window.messages[shared:],
-                    "sha256": hashlib.sha256(encode(self.window.messages).encode()).hexdigest(),
+                    "sha256": prompt_hash,
                     "estimated": self.window.size(),
                     "messages": len(self.window.messages),
                     "reasoning_field": self.window.field,
@@ -133,6 +156,22 @@ class Agent:
                 response = await self.inflight
                 response["request"] = request
                 response["model"] = self.config.model
+                if response["finish"] == "length":
+                    prior = self.last_length
+                    identical = (
+                        prior.get("prompt_sha256") == prompt_hash
+                        and not response["calls"]
+                        and not prior.get("calls")
+                        and all(prior.get(k) == response.get(k) for k in ("reasoning", "content"))
+                    )
+                    response.update(
+                        length_streak=retry + 1,
+                        prompt_sha256=prompt_hash,
+                        identical_truncations=prior.get("identical_truncations", 1) + 1 if identical else 1,
+                    )
+                    self.last_length = response
+                else:
+                    self.last_length = {}
                 return response
             except asyncio.CancelledError:
                 self.partial("interrupted")
@@ -282,11 +321,13 @@ class Agent:
             self.store.record(
                 "loop",
                 {
-                    "response": signal,
+                    "response": signal if self.config.prompt_mode == "guided" else "observed",
                     "action": clip("|".join(actions), 500),
                     "turns_without_new_grid": self.guard.stale,
                 },
             )
+            if self.config.prompt_mode != "guided":
+                return ""
             if signal == "reset" and not handoff:
                 self.window.rebuild(self.config, self.session.screen, "repetition")
             if signal == "pause":
@@ -320,7 +361,66 @@ class Agent:
         )
         self.window.messages.append(user("Triggered command " + name + "\n" + receipt(self.store.event(event))))
 
+    async def native_run(self) -> str:
+        """Use the same leased worker as a study, scoped to this Start/Resume."""
+        profile = self.profile
+        assert profile.native_config and profile.native
+        native, setup = adapter(profile.native_config)
+        spec = setup["models"][profile.native]
+        if self.config.model != spec["id"]:
+            raise ValueError(f"This worker serves {spec['id']}. Select that model in campaign settings.")
+        loop = asyncio.get_running_loop()
+        folder = self.store.directory.parent.parent / "native" / f"{self.store.directory.name}-{self.store.last_id}"
+
+        async def play(port: int, backend: Data) -> str:
+            if self.stop.is_set():
+                return "Paused by operator."
+            if backend["allocated_context"] < self.config.context:
+                raise ValueError("Requested context exceeds measured native allocation")
+            self.store.record("backend", backend)
+            # A lost owned worker cannot recover at its ephemeral endpoint.
+            self.profile = profile.model_copy(
+                update={
+                    "base_url": f"http://127.0.0.1:{port}/v1",
+                    "native": None,
+                    "native_config": None,
+                    "recover_outages": False,
+                }
+            )
+            return await self.play()
+
+        def workload(port: int, backend: Data) -> dict[str, str]:
+            return {"reason": asyncio.run_coroutine_threadsafe(play(port, backend), loop).result()}
+
+        waiting = ""
+        while not self.stop.is_set():
+            self.phase = "loading"
+            try:
+                result = await asyncio.to_thread(native.run_case, setup["config"], spec, folder, workload)
+            except RuntimeError as exc:
+                if type(exc).__name__ != "Busy" or self.profile is not profile:
+                    raise
+                reason = str(exc)
+            else:
+                if not result.get("error"):
+                    return result["workload"]["reason"]
+                reason = result["error"]
+                if not result.get("admission_deferred") or self.profile is not profile:
+                    raise RuntimeError(reason)
+            # Only retry when no workload has started. No input can be replayed.
+            self.phase = "waiting for GPU"
+            if not waiting:
+                self.store.record("admission", {"reason": reason})
+                waiting = reason
+            await self.wait(45)
+        return "Paused by operator."
+
     async def run(self) -> str:
+        if self.profile.native_config:
+            return await self.native_run()
+        return await self.play()
+
+    async def play(self) -> str:
         details = manifest(self.config, self.profile)
         prior = self.store.latest("manifest")
         if not prior or prior["body"] != details:
@@ -367,6 +467,8 @@ class Agent:
                         "interruption", {"reason": "Display changed during generation. Discarded stale actions."}
                     )
                     self.window.messages.append(user("Display changed. Reconsider\n" + self.session.screen.describe()))
+                elif response.get("identical_truncations", 0) >= 3:
+                    return "Repeated identical output truncation. No partial calls ran. Review the output budget."
                 elif reason := await self.act(response):
                     return reason
                 turns += 1

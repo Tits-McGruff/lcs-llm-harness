@@ -210,6 +210,11 @@ class Inference:
         return output.result(messages)
 
     async def models(self) -> list[str]:
+        if self.profile.native_config:
+            from .qualification import adapter
+
+            _, setup = adapter(self.profile.native_config)
+            return [setup["models"][self.profile.native]["id"]]
         async with asyncio.timeout(8):
             return [m.id for m in (await self.client.models.list()).data]
 

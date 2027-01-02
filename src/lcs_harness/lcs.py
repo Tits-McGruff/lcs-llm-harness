@@ -58,12 +58,18 @@ def saves(directory: Path) -> list[Path]:
 
 def at_base(frame: Screen) -> bool:
     # LCS leaves the footer visible during daily reports and the slogan editor.
-    # An X there acknowledges a message or edits text instead of saving.
+    # Raising a flag moves the normal slogan down to row 18 below the flag.
     return (
         len(frame.lines) == 25
         and frame.cursor is None
         and "TAB - Next Squad" in frame.lines[8]
-        and not any(line.strip() for line in frame.lines[14:18])
+        and (
+            not any(line.strip() for line in frame.lines[14:18])
+            or (
+                "PROTEST: burn the flag" in frame.lines[22]
+                and all(re.fullmatch("[▄▀]+", line.strip()) for line in frame.lines[14:17])
+            )
+        )
         and "FREE SPEECH" in frame.lines[22]
         and BASE in frame.lines[23]
     )

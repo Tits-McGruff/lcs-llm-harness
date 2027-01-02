@@ -37,9 +37,10 @@ def test_literal_input_is_preserved(word):
     assert expand_keys(["text:" + word]) == list(word)
 
 
-def test_aliases_and_budget():
+def test_aliases_and_literal_text():
     assert expand_keys(["TAB", "Escape", "aB", "SPACE", "text:Enter"]) == ["Tab", "Esc", "a", "B", "Space", *"Enter"]
-    for keys in [[], [""], ["\n"], ["é"], ["x" * 129]]:
+    assert expand_keys(["x" * 400]) == ["x"] * 400
+    for keys in [[], [""], ["\n"], ["é"]]:
         with pytest.raises(ValueError):
             expand_keys(keys)
 
@@ -67,16 +68,21 @@ async def test_each_key_logged_but_display_is_selective(session: Session):
 @pytest.mark.parametrize(
     ("step", "sent"),
     [
-        ({"guard": "Missing"}, 0),
         ({"stop_on": ["KEY=B"]}, 2),
         ({"checks": [{"at": 2, "expect": "missing"}]}, 2),
-        ({"after": "missing"}, 3),
     ],
 )
-async def test_guard_aborts_remaining_keys(session: Session, step, sent):
+async def test_requested_stop_aborts_remaining_keys(session: Session, step, sent):
     result = await session.batch(plan(keys=["abc"], **step), lambda: False)
     assert result["interrupted"] and result["sent"] == sent
     assert session.store.stats["keys"] == sent
+
+
+async def test_prediction_miss_reports_delivered_keys_without_failing(session: Session):
+    result = await session.batch(plan(keys=["abc"], after="missing"), lambda: False)
+    assert result["sent"] == 3 and "key=c" in result["final"]
+    assert "missing" in result["mismatch"] and "interrupted" not in result
+    assert not session.store.latest("interruption")
 
 
 async def test_operator_interrupt_between_keys(session: Session):

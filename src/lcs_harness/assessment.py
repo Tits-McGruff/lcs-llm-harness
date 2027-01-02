@@ -28,10 +28,10 @@ def samples(path: Path) -> tuple[Data, list[Data]]:
     ended = saving = False
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
         rows = db.execute(
-            "SELECT id,kind,body FROM events WHERE kind IN "
+            "SELECT id,at,kind,body FROM events WHERE kind IN "
             "('created','checkpoint','trial_end','input','status','process','exit','manual_boundary') ORDER BY id"
         )
-        for event, kind, body in rows:
+        for event, at, kind, body in rows:
             data = json.loads(body)
             if ended and kind == "input" and not saving and data.get("origin") == "shutdown":
                 saving = True
@@ -43,7 +43,7 @@ def samples(path: Path) -> tuple[Data, list[Data]]:
             elif kind == "created":
                 created = data
             elif kind == "checkpoint" and len(files := data.get("archived", {})) == 1:
-                versions.append({"event": event, "files": files, "save_and_quit": saving})
+                versions.append({"event": event, "at": at, "files": files, "save_and_quit": saving})
     if not ended:
         raise ValueError("Only completed trials can be assessed")
     # Avoid hundreds of launches on long campaigns. Add two interior snapshots
@@ -105,7 +105,7 @@ def measure(sample: Data) -> Data:
 async def assess(settings: Settings, journal: Path, root: Path, result: Data) -> Data:
     created, versions = samples(journal)
     if not versions:
-        return {"unavailable": "No archived native saves"}
+        return {"status": "unavailable", "unavailable": "No archived native saves"}
     snapshots: list[Data] = []
     for item in versions:
         path, name = checkpoints.archived(journal.parent, item["files"])
@@ -117,10 +117,16 @@ async def assess(settings: Settings, journal: Path, root: Path, result: Data) ->
         if evidence["game_sha256"] != created["sha256"] or evidence["save_sha256"] != path.name:
             raise ValueError("Incorrect assessment source")
         snapshots.append(
-            {"event": item["event"], "save": path.name, "save_and_quit": item["save_and_quit"], **measure(evidence)}
+            {
+                "event": item["event"],
+                "at": item["at"],
+                "save": path.name,
+                "save_and_quit": item["save_and_quit"],
+                **measure(evidence),
+            }
         )
     first, last = snapshots[0], snapshots[-1]
-    live_date = result["last_observed"].get("date")
+    live_date = (result.get("last_base") or {}).get("date")
     gap = (date.fromisoformat(live_date) - date.fromisoformat(last["date"])).days if live_date else None
     keys = (
         "active",
@@ -135,9 +141,16 @@ async def assess(settings: Settings, journal: Path, root: Path, result: Data) ->
         "court_elite",
     )
     delta = {k: last[k] - first[k] for k in keys if k in first and k in last} if len(snapshots) > 1 else {}
+    if len(snapshots) > 1:
+        delta["days"] = (date.fromisoformat(last["date"]) - date.fromisoformat(first["date"])).days
+    baseline = created.get("checkpoint_sha256")
     return {
+        "status": "verified"
+        if len(snapshots) > 1
+        else ("baseline_only" if first["save"] == baseline else "single_checkpoint"),
         "observations": snapshots,
-        "matches_start": first["save"] == created.get("checkpoint_sha256"),
-        "days_behind_last_base": gap,
+        "matches_start": first["save"] == baseline if baseline else None,
+        "days_behind_last_base": gap if gap is not None and gap >= 0 else None,
+        "days_ahead_of_last_base": -gap if gap is not None and gap < 0 else None,
         "change_between_saves": delta,
     }

@@ -59,7 +59,7 @@ async def test_controls_replay_export_and_separate_copies(settings: Settings):
         replay = (await client.get(f"{path}/replay/{at}")).json()
         assert replay["events"][0] == hits[0]
         assert (await client.get(path + "/replay/0")).status_code == 409
-        assert not (await client.get(path + "/events", params={"q": "missing"})).json()
+        assert not (await client.get(path + "/events", params={"q": "absentRecord7f28c1"})).json()
         assert (await client.get(path + "/events", params={"limit": 10000})).status_code == 422
         doc = (await client.get(path + "/item", params={"name": "docs/manual/001", "kind": "document"})).json()
         assert "guide" in doc["value"]

@@ -8,12 +8,12 @@ Install Git, Python 3.10 or newer with pip, and Node.js 22 or newer with npm. Ha
 
 1. Clone the repository. Copy [harness.example.toml](harness.example.toml) to `harness.local.toml` and set `game_dir` to the folder containing `crimesquad.exe`. Set the model ID in your preferred profile. Set up [Linux containers](docs/workspace.md#installation) and run `python -B scripts/launch.py workspace` once. Double-click **Doctor.cmd** to check a disposable game, the keyboard, Docker image and model discovery.
 2. Double-click **Start.cmd**. It opens the local dashboard on port 8765. Keep the launcher running.
-3. Choose **New campaign**, give it an objective and select an endpoint and model ID. The initial preset reads the local llama.cpp profile. LM Studio and Ollama presets are available too.
+3. Choose **New campaign**, give it an objective and select an endpoint and model ID. The initial preset reads the local llama.cpp profile. LM Studio and Ollama presets are available too. For a configured [local worker](docs/operations.md#local-worker), select its profile here.
 4. For a short first experiment, expand **Inference & autonomy** and set **Turns per run** to 30. A value of zero removes this cap. **Create & start** begins autonomous play. Clear **Start immediately** to create a manual session first.
 
-The model can write ordinary Python and Bash in a private Docker volume. The installed Python package talks to the live Windows console through the harness. Each command runs offline with a 512 MiB default limit. Windows continues to host the game, dashboard and inference.
+The model can write ordinary Python and Bash in a private Docker volume. The installed Python package talks to the live Windows console through the harness. Offline commands default to 4 GiB of memory, normal CPU scheduling and 30 minutes. Set `workspace.timeout = 0` for unlimited time. Pause and Take control remain available. Windows continues to host the game, dashboard and inference.
 
-On first launch the checkout bootstraps uv if needed, syncs Python 3.15 from `uv.lock`, installs the locked web dependencies and builds the local UI. This needs internet access. Game observations and inference go to the selected endpoint. There is no cloud inference fallback.
+On first launch the checkout bootstraps uv if needed, installs the locked web dependencies and builds the local UI. Each launch uses `uv run --locked` with the project’s Python 3.15 environment. This needs internet access. Game observations and inference go to the selected endpoint. There is no cloud inference fallback.
 
 ```powershell
 # From the configured checkout
@@ -58,14 +58,15 @@ Anyone with the code and network access can read histories, spend local inferenc
 
 A **blind** campaign starts with its objective, available tools and visible console. **Knowledge & inheritance** can add the installed text manual, pasted reference material, selected notes and reusable Python files. A starting save can be copied independently. Each child receives a snapshot. Measure transfer on another world to detect code that assumes a particular roster.
 
-For an unprompted automation experiment, select **Neutral** and clear additional strategy instructions. The model still sees its tools. Guided play encourages batching, notes and scripting. Use **Compare campaigns** for resource and activity measurements. Inspect the saved evidence for actual gains in resources, membership or political outcomes. A successful command can do nothing useful.
+New campaigns default to **Neutral**. Leave additional strategy instructions blank for independent play. The model still sees its tools. Guided play encourages batching, notes and scripting. Use **Compare campaigns** for resource and activity measurements. Inspect the saved evidence for actual gains in resources, membership or political outcomes. A successful command can do nothing useful.
 
 - [Agent tools, memory and context](docs/agent.md)
 - [Docker installation, Python API and file persistence](docs/workspace.md)
 - [Running and scoring paired experiments](docs/experiments.md)
 - [Endpoints, storage, diagnostics and recovery](docs/operations.md)
 - [Development and validation](docs/development.md)
-- [Findings on the Windows build](docs/validation.md)
+- [Campaign results and limitations](docs/findings.md)
+- [Earlier Windows checks](docs/validation.md)
 - [Earlier menu automation experiments](docs/procedure-study.md)
 
 ## License

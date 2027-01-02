@@ -50,7 +50,7 @@ KEY_NAMES = {key.casefold(): key for key in NAMED_KEYS}
 KEY_NAMES.update({"escape": "Esc", "return": "Enter", "spacebar": "Space", "pgup": "PageUp", "pgdn": "PageDown"})
 
 
-def expand_keys(keys: list[str], limit: int = 128) -> list[str]:
+def expand_keys(keys: list[str]) -> list[str]:
     """A whole literal word is convenient in name entry. text: escapes a named key."""
     result = []
     if not keys:
@@ -63,8 +63,6 @@ def expand_keys(keys: list[str], limit: int = 128) -> list[str]:
             if not word or not word.isascii() or not word.isprintable():
                 raise ValueError("Use printable ASCII or a named key")
             result.extend(word)
-        if len(result) > limit:
-            raise ValueError(f"At most {limit} keys per call")
     return result
 
 

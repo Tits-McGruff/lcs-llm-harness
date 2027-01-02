@@ -7,6 +7,7 @@ import subprocess
 import tarfile
 from functools import cache
 from pathlib import Path
+from uuid import uuid4
 
 from .config import Workspace
 
@@ -36,7 +37,7 @@ def build(config: Workspace) -> None:
     )
 
 
-def command(config: Workspace, name: str, volume: str) -> list[str]:
+def command(config: Workspace, name: str, volume: str, *, inherit: str = "") -> list[str]:
     memory = f"{config.memory_mib}m"
     return [
         *config.docker(),
@@ -52,25 +53,45 @@ def command(config: Workspace, name: str, volume: str) -> list[str]:
         "--user=10001:10001",
         "--cap-drop=ALL",
         "--security-opt=no-new-privileges",
-        "--pids-limit=64",
-        "--ulimit=fsize=16777216:16777216",
-        "--ulimit=nofile=256:256",
+        f"--pids-limit={config.pids_limit or -1}",
         "--memory",
         memory,
         "--memory-swap",
         memory,
-        "--cpus",
-        str(config.cpus),
+        *(["--cpus", str(config.cpus)] if config.cpus is not None else []),
         "--tmpfs",
-        "/tmp:rw,nosuid,nodev,size=64m",
+        "/tmp:rw,nosuid,nodev,mode=1777",
+        "--shm-size",
+        memory,
         "--mount",
         f"type=volume,source={volume},target=/workspace",
+        *(["--mount", f"type=volume,source={inherit},target=/parent,readonly"] if inherit else []),
         image(),
         f"{config.timeout}s",
         "python",
         "-IB",
         "/opt/bridge.py",
+        *(["--inherit"] if inherit else []),
     ]
+
+
+def copy_software(config: Workspace, source: str) -> str:
+    """Freeze the tree now. The child must never mount the parent during play."""
+    name = "lcs-copy-" + uuid4().hex
+    target = "lcs-work-" + uuid4().hex
+    # A missing named mount would otherwise be silently created by Docker.
+    check = subprocess.run([*config.docker(), "volume", "inspect", source], capture_output=True, timeout=20)
+    if check.returncode:
+        raise ValueError("Source workspace volume unavailable. Check Docker before inheriting software.")
+    try:
+        copy = subprocess.run(command(config, name, target, inherit=source), input=b"", capture_output=True)
+        if copy.returncode:
+            reason = copy.stderr.decode(errors="replace")[-400:]
+            raise ValueError(f"Software transfer failed. Check that the source is idle. {reason}")
+        return target
+    except BaseException:
+        subprocess.run([*config.docker(), "volume", "rm", target], capture_output=True, timeout=20)
+        raise
 
 
 async def remove(config: Workspace, name: str) -> None:

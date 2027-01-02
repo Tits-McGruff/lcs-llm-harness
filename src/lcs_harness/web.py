@@ -24,7 +24,7 @@ STATIC = Path(__file__).parent / "static"
 
 
 class Keys(Strict):
-    keys: list[str] = Field(min_length=1, max_length=128)
+    keys: list[str] = Field(min_length=1)
 
 
 class Amendment(Strict):
@@ -152,7 +152,7 @@ def create_app(settings: Settings, token: str) -> FastAPI:
         default = settings.profile("llama.cpp")
         return {
             "profiles": {
-                name: {"endpoint": p.base_url, "model": p.model, "context": p.context}
+                name: {"endpoint": p.label, "model": p.model, "context": p.context}
                 for name, p in settings.profiles.items()
             },
             "game": bool(settings.game_dir and (settings.game_dir / "crimesquad.exe").is_file()),

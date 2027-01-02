@@ -17,7 +17,9 @@ class Strict(BaseModel):
 
 
 class Profile(Strict):
-    base_url: str
+    base_url: str = ""
+    native_config: Path | None = None
+    native: str | None = Field(None, pattern=r"^[a-zA-Z0-9_-]+$")
     model: str
     key_env: str | None = None
     extra_body: dict[str, Any] = Field(default_factory=dict)
@@ -30,9 +32,21 @@ class Profile(Strict):
     retries: int = Field(3, ge=0, le=8)
     context: int = Field(32768, ge=4096, le=2_000_000)
 
+    @model_validator(mode="after")
+    def endpoint(self) -> Self:
+        if bool(self.native) != bool(self.native_config) or bool(self.native) == bool(self.base_url):
+            raise ValueError("Supply either base_url or a local native_config and native alias")
+        return self
+
+    @property
+    def label(self) -> str:
+        return self.base_url or f"Local worker · {self.native}"
+
     @field_validator("base_url")
     @classmethod
     def validate_url(cls, value: str) -> str:
+        if not value:
+            return value  # The endpoint validator requires a native worker in this case.
         url = urlsplit(value)
         if (
             url.scheme not in ("http", "https")
@@ -91,9 +105,10 @@ class Dashboard(Strict):
 
 class Workspace(Strict):
     wsl_distribution: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$")
-    memory_mib: int = Field(default=512, ge=64, le=4096)
-    cpus: float = Field(default=1, ge=0.25, le=4)
-    timeout: int = Field(default=45, ge=5, le=300)
+    memory_mib: int = Field(default=4096, gt=0)
+    cpus: float | None = Field(default=None, gt=0)
+    pids_limit: int = Field(default=1024, ge=0)
+    timeout: int = Field(default=1800, ge=0)
 
     def docker(self) -> list[str]:
         if self.wsl_distribution:
@@ -127,6 +142,9 @@ class Settings(Strict):
         settings.data_dir = (path.parent / settings.data_dir).resolve()
         if settings.game_dir:
             settings.game_dir = (path.parent / settings.game_dir).resolve()
+        for profile in settings.profiles.values():
+            if profile.native_config:
+                profile.native_config = (path.parent / profile.native_config).resolve()
         return settings
 
     @property
@@ -147,7 +165,7 @@ class Experiment(Strict):
         default="Learn to play Liberal Crime Squad and win a campaign.", min_length=1, max_length=4000
     )
     system_prompt: str = Field(default="", max_length=6000)
-    prompt_mode: Literal["guided", "neutral", "replace"] = "guided"
+    prompt_mode: Literal["guided", "neutral", "replace"] = "neutral"
     memory_policy: Literal["handoff", "recent"] = "recent"
     reasoning_history: Literal["profile", "omit", "reasoning", "reasoning_content"] = "profile"
     seed: int | None = Field(None, ge=0, le=2**31 - 1)

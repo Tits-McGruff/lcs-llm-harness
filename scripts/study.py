@@ -16,16 +16,12 @@ from lcs_harness.assessment import assess
 from lcs_harness.campaign import Registry
 from lcs_harness.cli import access_token
 from lcs_harness.config import Profile, Settings
-from lcs_harness.evaluate import report
+from lcs_harness.evaluate import RESET_COUNTS, report
+from lcs_harness.qualification import adapter
 from lcs_harness.screen import GameExited
 from lcs_harness.store import Data, encode
 from lcs_harness.study import Study, Trial, compact, durable, initialize, load
 from lcs_harness.web import create_app
-
-if __package__:
-    from .qualify import adapter
-else:
-    from qualify import adapter
 
 
 @asynccontextmanager
@@ -78,10 +74,19 @@ async def isolated(trial: Trial, native: Any, setup: Data) -> str:
 
     case = trial.directory.parent / "native" / (trial.name + f"-{trial.info['attempts'] + 1:03}")
     result = await asyncio.to_thread(native.run_case, setup["config"], spec, case, workload)
+    if result.get("admission_deferred"):
+        durable(
+            trial.directory.parent / "status.json",
+            {"state": "waiting for capacity", "trial": trial.name, "reason": result["error"]},
+        )
+        await asyncio.sleep(45)
+        return "waiting"
     if result.get("error"):
-        trial.save(state="failed", error=result["error"])
-        return "failed"
-    return result["workload"]["state"]
+        return (await trial.finish(result["error"], failed=True))["state"]
+    outcome = result["workload"]
+    if outcome["state"] == "finished":
+        return (await trial.finish(outcome["reason"]))["state"]
+    return outcome["state"]
 
 
 async def run(cfg: Settings, plan: Study, root: Path, options: argparse.Namespace) -> None:
@@ -122,7 +127,7 @@ async def run(cfg: Settings, plan: Study, root: Path, options: argparse.Namespac
                         continue
                     trial.save(state="error", error=f"{type(exc).__name__} {str(exc)[:400]}")
                     raise
-                if outcome == "operator":
+                if outcome in {"operator", "waiting"}:
                     continue
                 if outcome in {"done", "failed"}:
                     print(
@@ -130,6 +135,7 @@ async def run(cfg: Settings, plan: Study, root: Path, options: argparse.Namespac
                             {
                                 "trial": name,
                                 "state": outcome,
+                                "outcome": trial.info.get("outcome"),
                                 "id": trial.c.id,
                                 "reason": trial.info.get("summary", {}).get("reason", trial.info.get("error")),
                             }
@@ -149,14 +155,30 @@ async def run(cfg: Settings, plan: Study, root: Path, options: argparse.Namespac
 async def assess_completed(cfg: Settings, plan: Study, root: Path) -> None:
     for name, _, _ in plan.schedule():
         status = load(root / name / "status.json")
-        if status.get("state") != "done":
+        if status.get("state") not in {"done", "failed"}:
             continue
         journal = cfg.data_dir / "campaigns" / status["id"] / "history.sqlite3"
         try:
             evidence = await assess(cfg, journal, root, report(journal))
         except (GameExited, ValueError, OSError, RuntimeError) as exc:
-            evidence = {"unavailable": f"{type(exc).__name__} {str(exc)[:400]}"}
+            evidence = {"status": "unavailable", "unavailable": f"{type(exc).__name__} {str(exc)[:400]}"}
         durable(root / name / "assessment.json", evidence)
+
+
+RESOURCE_COLUMNS = (
+    "slices",
+    "load_seconds",
+    "inventory_seconds",
+    "peak_gpu_mib",
+    "peak_backend_gpu_mib",
+    "min_ram_mib",
+    "min_commit_mib",
+    "peak_committed_mib",
+    "commit_limit_mib",
+    "peak_pagefile_usage_pct",
+    "peak_wsl_working_set_mib",
+    "peak_wsl_private_mib",
+)
 
 
 def resources(root: Path, trial: str) -> Data:
@@ -164,12 +186,40 @@ def resources(root: Path, trial: str) -> Data:
     rows = [load(path) for path in sorted((root / "native").glob(trial + "-[0-9][0-9][0-9]*/measurement.json"))]
     if not rows:
         return {}
+    samples = [t for r in rows for t in r.get("telemetry", [])]
+
+    def peak(field: str):
+        return max((t[field] for t in samples if t.get(field) is not None), default=None)
+
+    def total(values):
+        measured = [v for v in values if v is not None]
+        return round(sum(measured), 3) if measured else None
+
     return {
         "slices": len(rows),
-        "load_seconds": round(sum(r.get("load_s", 0) for r in rows), 3),
-        "inventory_seconds": round(sum(r.get("manifest", {}).get("inventory_seconds", 0) for r in rows), 3),
+        "load_seconds": total(r.get("load_s") for r in rows),
+        "inventory_seconds": total(r.get("manifest", {}).get("inventory_seconds") for r in rows),
         "peak_gpu_mib": max((r["peak_gpu_mib"] for r in rows if r.get("peak_gpu_mib") is not None), default=None),
-        "min_ram_mib": min((t["available_ram_mib"] for r in rows for t in r.get("telemetry", [])), default=None),
+        "peak_backend_gpu_mib": max(
+            (
+                v
+                for r in rows
+                for t in r.get("telemetry", [])
+                if (v := t.get("gpu_process_dedicated_mib", {}).get(str(r.get("backend_pid")))) is not None
+            ),
+            default=None,
+        ),
+        "min_ram_mib": min(
+            (t["available_ram_mib"] for t in samples if t.get("available_ram_mib") is not None), default=None
+        ),
+        "min_commit_mib": min(
+            (t["available_commit_mib"] for t in samples if t.get("available_commit_mib") is not None), default=None
+        ),
+        "peak_committed_mib": peak("committed_mib"),
+        "commit_limit_mib": peak("commit_limit_mib"),
+        "peak_pagefile_usage_pct": peak("pagefile_usage_pct"),
+        "peak_wsl_working_set_mib": peak("wsl_working_set_mib"),
+        "peak_wsl_private_mib": peak("wsl_private_mib"),
     }
 
 
@@ -178,6 +228,8 @@ def comparison(t: Data) -> Data:
     stats = s.get("stats", {})
     a = t.get("assessment", {})
     delta = a.get("change_between_saves", {})
+    saved = (a.get("observations") or [{}])[-1]
+    observed = s.get("last_base") or {}
     wall = s.get("wall_seconds") or 0
     output = stats.get("completion", 0)
     return {
@@ -185,18 +237,25 @@ def comparison(t: Data) -> Data:
         "seed": t["seed"],
         "arm": t["arm"],
         "state": t["state"],
-        "reason": s.get("reason"),
+        "reason": s.get("reason") or t.get("error"),
         "manual": s.get("manual"),
         "rollback": bool(s.get("segment_start")),
         "initial_grid": s.get("initial_grid"),
-        "outcome": s.get("last_observed", {}).get("outcome"),
+        "outcome": s.get("outcome") or s.get("last_observed", {}).get("outcome"),
+        "length_token_fraction": s.get("length_token_fraction"),
         "observed_days": s.get("days"),
+        "observed_change_money": s.get("change", {}).get("money"),
+        **{"last_base_" + k: observed.get(k) for k in ("screen", "at", "date", "money")},
+        "assessment": a.get("status", "unavailable" if a.get("unavailable") else "not_assessed"),
+        **{"checkpoint_" + k: saved.get(k) for k in ("event", "at", "date", "money")},
         "start_matched": a.get("matches_start"),
         "checkpoint_lag_days": a.get("days_behind_last_base"),
-        "save_and_quit": (a.get("observations") or [{}])[-1].get("save_and_quit"),
+        "checkpoint_ahead_days": a.get("days_ahead_of_last_base"),
+        "save_and_quit": saved.get("save_and_quit"),
         **{
             "saved_change_" + k: delta.get(k)
             for k in (
+                "days",
                 "active",
                 "deaths",
                 "money",
@@ -211,19 +270,31 @@ def comparison(t: Data) -> Data:
         },
         "active_seconds": s.get("active_seconds"),
         "wall_seconds": s.get("wall_seconds"),
-        **{
-            k: t["resources"].get(k)
-            for k in ("slices", "load_seconds", "inventory_seconds", "peak_gpu_mib", "min_ram_mib")
-        },
+        "container_limit_mib": s.get("trial", {}).get("workspace", {}).get("memory_mib"),
+        "container_peak_mib": round(stats["peak_bytes"] / 2**20, 2) if "peak_bytes" in stats else None,
+        **{k: t["resources"].get(k) for k in RESOURCE_COLUMNS},
         **{
             k: stats.get(k, 0) if s else None
             for k in (
                 "turns",
                 "prompt",
                 "completion",
+                "length",
+                "length_tokens",
                 "partial_responses",
                 "resets",
+                *RESET_COUNTS,
                 "tool_errors",
+                "rejected_inputs",
+                "prediction_misses",
+                "batch_stops",
+                "cancellations",
+                "skipped_calls",
+                "game_exits",
+                "infrastructure_interruptions",
+                "infrastructure_failures",
+                "backend_failures",
+                "nonzero_exits",
                 "loop",
                 "commands",
                 "command_errors",
@@ -234,7 +305,10 @@ def comparison(t: Data) -> Data:
                 "reused_versions",
                 "trigger_runs",
                 "audit_days",
+                "produced_records",
                 "corroborated_records",
+                "contradicted_records",
+                "unassessed_records",
                 "knowledge_reads",
                 "knowledge_writes",
                 "working_writes",
@@ -299,6 +373,7 @@ def summarize(cfg: Settings, plan: Study, root: Path, *, refresh: bool = True) -
         print(
             t["trial"],
             t["state"],
+            s.get("outcome"),
             s.get("reason"),
             s.get("stats", {}).get("turns"),
             s.get("days"),

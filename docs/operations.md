@@ -46,6 +46,16 @@ Omit `key_env` if authentication is disabled. It holds the **name** of an enviro
 
 Inference inactivity uses `timeout` and a complete streaming attempt also has a `total_timeout` in seconds. Generation mode, reasoning history and context allocation are separate. See [verification](experiments.md) for checking template behavior and per-slot lengths.
 
+## Local worker
+
+For an existing trusted `agent_workload` installation, enable the optional profile in `harness.local.toml` shown in [the example](../harness.example.toml). Point `native_config` at the private JSON file described in [Experiments](experiments.md#optional-resource-managed-llamacpp-experiments). Use the exact model ID and alias. Keep this file and all model paths outside version control.
+
+1. Run `python -B scripts/launch.py doctor --profile "Qwen4 bounded" --models --game` to check the configured alias, game and image. Discovery reads the configured model ID. The worker starts on demand.
+2. In **Start.cmd → New campaign → Endpoint**, select **Qwen4 bounded**. For the measured preset use a 32,768-token context, 4,096 maximum output and thinking enabled.
+3. **Create & start** acquires the existing GPU lease and checks the loaded slot. **Pause**, **Take control** and **Stop** release the campaign worker. A resume starts a fresh worker. Other services keep their own settings.
+
+The bounded preset uses a 5,632 MiB expert cache, 1,024 batch, 128 microbatch, two context checkpoints and Q8 K/V. Its private model settings use `min_free = 0` for the placement-based GPU check, `min_ram_mib = 6144` and `min_commit_mib = 4096` for Windows headroom. The latter two apply during admission and throughout play. A preflight refusal waits before any gameplay. A runtime failure records the reason and pauses. Inspect the campaign and its `var/native/` measurement before resuming. A study stores measurements under its own `native/` directory.
+
 ## Data ownership
 
 A new campaign gets `var/campaigns/<id>/`. It contains the following local data.
@@ -104,7 +114,7 @@ Other options include `--top-p` and `--system-prompt`. Keep private material out
 - **Lost dashboard process** — reopen it and use Resume or Take control. The bridge attaches to the campaign's live executable if present. If LCS has exited, the harness launches a new copy and chooses a save only after checking the visible menu. With ambiguous saves, take control and choose manually.
 - **Cannot stop here** — the model is paused. Use Take control, return to the base with the visible quit command and use Stop. Explicit discard terminates that campaign's game and loses unsaved progress. A normal stop from base checks the native exit code and whether the save metadata changed. If the dashboard cannot confirm an update, treat the last checkpoint as potentially older.
 - **Native process exit** — inspect the exit event and last screen. LCS 4.12.68 occasionally exited with Windows code `0xC0000409` on accepting the founder, with both childhood settings. The cause is unresolved. During an agent batch, an exit on the title or founder setup screen with no previous or current save gets up to two relaunches per dashboard session. Each interruption drops the rest of the batch and returns the new screen to the agent. Manual play leaves the decision to you.
-- **Offline model or busy GPU** — run `python -B scripts/launch.py doctor --profile "llama.cpp" --models`. With automatic outage recovery enabled, transient inference failures back off and keep trying until the service returns or the operator intervenes. A partial generation is journaled without executing it. Permanent request or authentication errors need correction. A normal dashboard connects to your endpoint. Only the opt-in native experiment runner starts short-lived workers.
+- **Offline model or busy GPU** — run `python -B scripts/launch.py doctor --profile "llama.cpp" --models`. With automatic outage recovery enabled, transient inference failures back off and keep trying until the service returns or the operator intervenes. A partial generation is journaled without executing it. Permanent request or authentication errors need correction. Endpoint profiles connect to an existing service. Only an explicitly configured local worker launches its own process.
 - **Shell launch failed** — verify Linux container mode and the chosen Docker Engine, rebuild the [workspace image](workspace.md#installation), then inspect the last execution in Workspace. Persistent data stays on its volume.
-- **Repetition** — the player is warned, gets a fresh window and finally pauses if it keeps cycling. Review recent screens and tool guards, send a short correction, change its objective or take the keyboard. Finite run limits are per start or resume, including restarts from changed guidance.
+- **Repetition** — neutral and replacement prompts log repeated actions. Guided mode warns, resets and can pause. Finite turn limits apply to each Start or Resume, including restarts from changed guidance.
 - **Slow or unavailable dashboard** — close old replay tabs, check local disk space and verify the UI assets with Doctor. A phone in portrait mode fits the complete grid by default. Use expanded view for horizontal magnification.

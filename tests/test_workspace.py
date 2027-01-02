@@ -38,12 +38,17 @@ def test_build_context_contains_only_the_package_and_runner(monkeypatch):
         "--read-only",
         "--cap-drop=ALL",
         "--security-opt=no-new-privileges",
-        "--pids-limit=64",
+        "--pids-limit=1024",
         "--pull=never",
         "--user=10001:10001",
     ]:
         assert value in cmd
-    assert cmd.count("512m") == 2 and "--privileged" not in cmd
+    assert "4096m" in cmd and "1800s" in cmd and "--privileged" not in cmd
+    assert "--cpus" not in cmd and "--ulimit" not in " ".join(cmd)
+    assert "guard" not in TOOLS[0]["function"]["parameters"]["properties"]
+    custom = docker.command(Workspace(memory_mib=8192, cpus=6, pids_limit=0, timeout=0), "custom", "data")
+    assert "8192m" in custom and "0s" in custom and "--pids-limit=-1" in custom and "--cpus" in custom
+    assert Workspace(timeout=86400).timeout == 86400
     assert cmd[cmd.index("--mount") + 1] == "type=volume,source=lcs-volume,target=/workspace"
     assert "bind" not in " ".join(cmd)
 
@@ -78,21 +83,29 @@ async def test_closed_api_and_guarded_keys(session: Session):
     with pytest.raises(ValueError, match="screen"):
         await j.call("grid", {"at": j.seq})
     assert len(await j.call("history", {"query": "Ada"})) == 1
-    with pytest.raises(ValueError):
-        await j.call("play", {"keys": ["a" * 126]})
-    with pytest.raises(ValueError, match="Guard"):
-        await j.call("play", {"keys": ["z"], "guard": "absent"})
-    with pytest.raises(ValueError, match="Guard"):
-        await j.call("play", {"keys": ["u"]})
+    missed = await j.call("play", {"keys": ["z"], "guard": "absent"})
+    assert "Guard" in missed["interrupted"] and missed["sent"] == 0
+    assert (await j.call("play", {"keys": ["u"]}))["sent"] == 1
     with pytest.raises(ValueError):
         await j.call("control", {"action": "stop"})
-    assert j.sent == 3 and session.store.stats["keys"] == 3
+    assert j.sent == 4 and session.store.stats["keys"] == 4
     assert (session.store.latest("batch") or {})["body"]["command"] == j.seq
-    for name in ("../root", "/private", "x/../y", "x\nf"):
+    for name in ("../root", "/private", "x/../y", "x\0f"):
         with pytest.raises(ValueError):
             j.file({"name": name, "value": {"size": 1, "text": "a", "executable": False}})
     with pytest.raises(ValueError):
         j.file({"name": "a", "value": {"size": 1, "text": "xx", "executable": False}})
+
+
+async def test_python_history_is_independent_of_model_pages(session: Session):
+    for i in range(65):
+        session.record(Screen(30, (f"Sample {i}",)), "agent")
+    cmd = Command(session, asyncio.Event(), "python")
+    rows = await cmd.call("history", {"query": "Sample", "limit": 60})
+    assert len(rows) == 60 and rows[0]["text"] == "Sample 64"
+    window = await cmd.call("history", {"after": rows[50]["id"], "before": rows[0]["id"], "limit": None})
+    assert window == rows[1:50]
+    assert len(Memory(action="history", kind="screen", query="Sample").run(session.store)["matches"]) == 12
 
 
 async def test_trigger_consumes_before_dispatch_and_stops_on_failure(session: Session, settings: Settings, monkeypatch):
@@ -164,6 +177,7 @@ async def test_real_container_restarts_errors_controls_and_inheritance(session: 
     assert await docker.inspect(cfg)
     session.workspace = cfg
     stop = asyncio.Event()
+    settings.workspace = cfg
     r = Registry(settings)
     volumes = set()
     try:
@@ -177,6 +191,9 @@ test ! -e /game
 test ! -e /history.sqlite3
 test ! -w /opt
 test ! -w /usr/local
+grep -q '^NoNewPrivs:[[:space:]]*1' /proc/self/status
+grep -q '^CapEff:[[:space:]]*0000000000000000' /proc/self/status
+test "$(ulimit -f)" = unlimited
 cat /sys/fs/cgroup/memory.max
 cat > software/demo.py <<'PY'
 from lcs import screen, play, grid, history, memory
@@ -210,22 +227,74 @@ PY
         second = await Shell(command="cat state; python -c 'import demo; 1/0'").invoke(session, stop)
         assert second["exit_code"] == 1 and "ZeroDivisionError" in second["output"] and "private" in second["output"]
         a = r.create(NewCampaign(config=Experiment(name="parent")))
-        a.store.put("file", "software/demo.py", db.item("file", "software/demo.py"))
-        a.store.put("file", "state", db.item("file", "state"))
+        a.game.record(Screen(80, ("live",)), "launch")
+        generated = await Shell(
+            command="""set -e
+mkdir -p software/pkg/empty
+echo 'from pkg.module import demo' > software/pkg/__init__.py
+echo 'def demo(): return 42' > software/pkg/module.py
+echo private > state
+python - <<'PY'
+from pathlib import Path
+import sqlite3
+with sqlite3.connect("software/pkg/data.db") as db:
+    db.execute("create table t as select zeroblob(18*1024*1024) payload")
+for i in range(520):
+    Path(f'software/pkg/{i}.txt').write_text(str(i)*4096)
+print('x'*150000+'TAIL')
+PY"""
+        ).invoke(a.game, stop)
+        volumes.add(a.store.get("volume"))
+        assert generated["exit_code"] == 0 and not generated.get("snapshot_warning")
+        assert len(a.store.items()) > 520 and len(generated["output"]) < 8000 and "output_file" in generated
+        assert a.store.item("file", "software/pkg/data.db")["size"] > 16 * 1024 * 1024
         child = r.create(NewCampaign(config=Experiment(name="child"), inherit_software=True, inherit_from=a.id))
-        child.game.workspace = cfg
-        child.game.record(Screen(80, ("live",)), "launch")
-        result = await Shell(command="test ! -f state && python -c 'import demo; print(demo.__name__)'").invoke(
-            child.game, stop
-        )
         volumes.add(child.store.get("volume"))
-        assert len(volumes) == 2 and result["exit_code"] == 0 and "demo" in result["output"]
+        changed = await Shell(
+            command=f"echo changed > software/pkg/module.py; tail -c 5 {generated['output_file']}"
+        ).invoke(a.game, stop)
+        assert changed["output"].strip() == "TAIL" and len(changed["file_events"]) == 1
+        child.game.record(Screen(80, ("live",)), "launch")
+        result = await Shell(
+            command="""set -e
+test ! -e state && test ! -e /parent && test -d software/pkg/empty
+python - <<'PY'
+import sqlite3, pkg
+assert pkg.demo()==42
+assert open('software/pkg/519.txt').read() == '519'*4096
+assert sqlite3.connect('software/pkg/data.db').execute('select length(payload) from t').fetchone()[0] == 18*1024*1024
+PY"""
+        ).invoke(child.game, stop)
+        assert len(volumes) == 3 and result["exit_code"] == 0, result
+        session.workspace = cfg.model_copy(update={"timeout": 0})
+        recovered = await Shell(
+            command="""python - <<'PY'
+import lcs
+from concurrent.futures import ProcessPoolExecutor
+import multiprocessing
+for condition, sent in [({"guard":"absent"},0),({"checks":[{"at":1,"expect":"absent"}]},1),({"stop_on":["Roster"]},1)]:
+    try: lcs.play("xy",**condition)
+    except lcs.PlayInterrupted as exc: assert exc.result["sent"] == sent and exc.result["text"] == lcs.screen()
+    else: raise AssertionError(condition)
+    assert "key=z" in lcs.play("z")
+result=lcs.play("y"*129,after="absent",details=True)
+assert result["sent"]==129 and result["mismatch"]
+screens=lcs.history(limit=60)
+assert len(screens)==60 and lcs.history(before=screens[0]['id'],after=screens[-1]['id'],limit=None)==screens[1:-1]
+with ProcessPoolExecutor(3, mp_context=multiprocessing.get_context('fork')) as pool:
+    assert all('key=y' in s for s in pool.map(lcs.screen,[None]*260))
+PY"""
+        ).invoke(session, stop)
+        assert recovered["exit_code"] == 0 and recovered["sent"] == 134 and recovered["game_calls"] > 256, recovered
         pause = asyncio.create_task(Shell(command="sleep 30; touch late").invoke(session, stop))
         await asyncio.sleep(2)
         stop.set()
         assert "interrupted" in await asyncio.wait_for(pause, 10)
         final = await Shell(command="test ! -e late && cat state").invoke(session, asyncio.Event())
         assert "private" in final["output"] and final["exit_code"] == 0
+        session.workspace = cfg.model_copy(update={"timeout": 1})
+        timed = await Shell(command="sleep 8").invoke(session, asyncio.Event())
+        assert "time limit" in timed["interrupted"] and timed["exit_code"] == 124
         # Simulate pointing the journal at the wrong daemon. Never create a replacement.
         import uuid
 

@@ -8,7 +8,7 @@ from collections import deque
 from collections.abc import Callable
 
 from . import checkpoints, lcs, progress
-from .batch import MAX_KEYS, PlayRequest
+from .batch import PlayRequest
 from .config import Workspace
 from .screen import GameExited, Screen, Terminal
 from .store import Data, Store
@@ -152,11 +152,10 @@ class Session:
             self.record(frame, origin, key)
             return frame
 
-    async def batch(
-        self, request: PlayRequest, stopped: Callable[[], bool], *, limit: int = MAX_KEYS, command: int | None = None
-    ) -> Data:
-        keys = request.expand(limit)
+    async def batch(self, request: PlayRequest, stopped: Callable[[], bool], *, command: int | None = None) -> Data:
+        keys = request.expand()
         start = self.frame_id
+        before = self.store.stats["keys"]
         self.current_batch = self.store.record(
             "batch", {"command": command, **request.model_dump(exclude_defaults=True)}
         )
@@ -184,7 +183,13 @@ class Session:
             if stopped() or self.saves:
                 raise
             await self.connect()
-            return {"interrupted": reason + " Relaunched. Reassess the title screen.", "final": self.screen.describe()}
+            return {
+                "interrupted": reason + " Relaunched. Reassess the title screen.",
+                "final": self.screen.describe(),
+                "sent": self.store.stats["keys"] - before,
+                "start_screen": start,
+                "end_screen": self.frame_id,
+            }
         finally:
             self.current_batch = None
 

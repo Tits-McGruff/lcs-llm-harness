@@ -9,9 +9,8 @@ from .config import Strict
 from .screen import Screen, expand_keys
 from .store import Data
 
-type Text = Annotated[str, Field(max_length=300, min_length=1)]
-type Index = Annotated[int, Field(ge=1, le=128)]
-MAX_KEYS = 128
+type Text = Annotated[str, Field(min_length=1)]
+type Index = Annotated[int, Field(ge=1)]
 
 
 class Check(Strict):
@@ -20,15 +19,14 @@ class Check(Strict):
 
 
 class PlayRequest(Strict):
-    keys: list[Text] = Field(min_length=1, max_length=MAX_KEYS)
-    guard: Text | None = None
+    keys: list[Text] = Field(min_length=1)
     after: Text | None = None
-    stop_on: list[Text] = Field(default_factory=list, max_length=12)
-    inspect: list[Index] = Field(default_factory=list, max_length=12)
-    checks: list[Check] = Field(default_factory=list, max_length=20)
+    stop_on: list[Text] = Field(default_factory=list)
+    inspect: list[Index] = Field(default_factory=list)
+    checks: list[Check] = Field(default_factory=list)
 
-    def expand(self, limit: int = MAX_KEYS) -> list[str]:
-        keys = expand_keys(self.keys, limit)
+    def expand(self) -> list[str]:
+        keys = expand_keys(self.keys)
         if any(i > len(keys) for i in [*self.inspect, *(c.at for c in self.checks)]):
             raise ValueError("Check or inspection exceeds this batch's expanded key count")
         return keys
@@ -49,8 +47,7 @@ class PlayRequest(Strict):
                 result["interrupted"] = reason
             return result
 
-        if self.guard and self.guard.casefold() not in screen.text.casefold():
-            return finish(f"Guard needs {self.guard!r} BEFORE its keys. Use after for a destination.")
+        inspect = set(self.inspect)
         for index, key in enumerate(keys, 1):
             if stopped():
                 return finish("Operator interrupted before next key")
@@ -59,7 +56,7 @@ class PlayRequest(Strict):
             except ValueError as exc:
                 return finish(str(exc))
             result["sent"] += 1
-            if index in self.inspect:
+            if index in inspect:
                 result["inspected"].append({"key": index, "screen": screen.describe()})
             if unsettled():
                 return finish("Display did not settle. Observe before continuing.")
@@ -71,5 +68,5 @@ class PlayRequest(Strict):
                 if check.at == index and check.expect.casefold() not in text:
                     return finish(f"Expected {check.expect!r} after key {index}")
         if self.after and self.after.casefold() not in screen.text.casefold():
-            return finish(f"Expected {self.after!r} AFTER the keys. Check the literal screen text.")
+            result["mismatch"] = f"Expected {self.after!r} on the resulting screen."
         return finish()

@@ -237,9 +237,11 @@ class Store:
         revision = self.revision(kind, name, at)
         return revision["body"]["value"] if revision else None
 
-    def items(self, at: int | None = None, *, values: bool = True) -> list[Data]:
+    def items(self, at: int | None = None, *, values: bool = True, file_contents: bool = True) -> list[Data]:
         # The historical projection uses the last revision *at the playhead*, including deletions.
         select = "e.body" if values else "NULL"
+        if values and not file_contents:
+            select = "json_remove(e.body,'$.value.text','$.value.base64')"
         rows = self.db.execute(
             f"""
             WITH last AS (SELECT max(event) AS seq FROM revisions WHERE event<=? GROUP BY kind,name)

@@ -435,7 +435,7 @@ export function Editor({ host, current, close, save }: EditorProps) {
               <label>
                 System prompt mode
                 <select
-                  value={form.prompt_mode ?? "guided"}
+                  value={form.prompt_mode ?? "neutral"}
                   onChange={(e) =>
                     patch({ prompt_mode: e.currentTarget.value })
                   }

@@ -150,7 +150,7 @@ async def doctor(settings: Settings, args: argparse.Namespace) -> int:
         print("Dashboard      built")
     try:
         profile = settings.profile(args.profile)
-        print("Endpoint      ", profile.base_url)
+        print("Endpoint      ", profile.label)
         client = Inference(profile)
         try:
             models = await client.models()

@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from filelock import FileLock, Timeout
 
-from . import checkpoints, lcs
+from . import checkpoints, docker, lcs
 from .agent import Agent, delta_state
 from .config import Experiment, NewCampaign, Profile, Settings
 from .memory import add_document
@@ -282,10 +282,15 @@ class Registry:
             save = candidates[0]
             save_name = save.name
         inherit = []
+        parent = None
+        source_volume = None
         if spec.inherit_notes or spec.inherit_software or spec.inherit_knowledge:
             if not spec.inherit_from:
                 raise ValueError("Choose an experiment to inherit from")
-            inherit = self.get(spec.inherit_from).store.items()
+            parent = self.get(spec.inherit_from).store
+            inherit = parent.items(values=False)
+            if spec.inherit_software:
+                source_volume = parent.get("volume")
         manual = ""
         if spec.manual:
             path = source / "docs" / "CrimeSquadManual.txt"
@@ -303,6 +308,7 @@ class Registry:
                 shutil.copyfile(save, copied)
                 with copied.open("rb") as stream:
                     save_hash = hashlib.file_digest(stream, "sha256").hexdigest()
+            volume = docker.copy_software(self.settings.workspace, source_volume) if source_volume else None
             staging.rename(directory)
         except Exception:
             shutil.rmtree(staging, ignore_errors=True)
@@ -325,20 +331,28 @@ class Registry:
         }
         campaign.store.record(
             "created",
-            {"config": data, "sha256": digest, "endpoint": profile.base_url, "version": lcs.VERSION, **mode},
+            {"config": data, "sha256": digest, "endpoint": profile.label, "version": lcs.VERSION, **mode},
             state={"config": data, "mode": mode, "status": "ready"},
         )
         campaign.store.record("manifest", manifest(spec.config, profile))
         campaign.game.check_saves()
+        if volume:
+            campaign.store.record(
+                "workspace", {"volume": volume, "inherited_from": spec.inherit_from}, state={"volume": volume}
+            )
         for entry in inherit:
+            assert parent
             if (
                 entry["kind"] == "note"
                 and (spec.inherit_notes or (spec.inherit_knowledge and entry["name"].startswith("knowledge/")))
-            ) or (entry["kind"] == "file" and portable(entry["name"], entry["value"]) and spec.inherit_software):
+            ) or (entry["kind"] == "file" and spec.inherit_software and entry["name"].startswith("software/")):
+                value = parent.event(entry["revision"])["body"]["value"]
+                if entry["kind"] == "file" and not volume and not portable(entry["name"], value):
+                    continue
                 campaign.store.put(
                     entry["kind"],
                     entry["name"],
-                    entry["value"],
+                    value,
                     f"from {spec.inherit_from} revision {entry['revision']}",
                 )
         add_document(campaign.store, "manual", manual)

@@ -2,9 +2,7 @@
 
 import argparse
 import asyncio
-import importlib
 import json
-import sys
 import time
 from pathlib import Path
 from typing import Any
@@ -12,15 +10,8 @@ from typing import Any
 import httpx
 
 from lcs_harness.config import Experiment, Profile
-from lcs_harness.qualification import probe
+from lcs_harness.qualification import adapter, probe
 from lcs_harness.store import Data, encode
-
-
-def adapter(filename: Path) -> tuple[Any, Data]:
-    # A local operator option only. Never accepted from a dashboard or a model.
-    setup = json.loads(filename.read_text(encoding="utf-8-sig"))
-    sys.path.insert(0, str(Path(setup["benchmarks"]).resolve(strict=True)))
-    return importlib.import_module("agent_workload"), setup
 
 
 def run_when_idle(native: Any, setup: Data, model: Data, folder: Path, operation: Any, wait: int) -> Data:

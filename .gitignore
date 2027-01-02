@@ -28,6 +28,7 @@ game/
 *.log
 .env*
 *.local.toml
+*.local.json
 dashboard.key
 .process.json
 .owner.lock

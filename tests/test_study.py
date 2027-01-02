@@ -134,6 +134,58 @@ async def test_operator_pause_owns_study(settings: Settings, simulate, monkeypat
         await reg.close()
 
 
+@pytest.mark.parametrize(
+    ("reason", "code", "agent_key", "expected"),
+    [
+        ("Game closed", 0, True, "premature_agent_exit"),
+        ("Game closed", 0, False, "game_closed"),
+        ("Game crashed", 1, True, "infrastructure_failure"),
+        ("victory", None, False, "victory"),
+        ("defeat", None, False, "defeat"),
+        ("turn budget", None, False, "budget_exhausted"),
+        ("Repeated identical output truncation.", None, False, "model_stalled"),
+    ],
+)
+async def test_trial_end_distinguishes_exits_and_objectives(settings: Settings, reason, code, agent_key, expected):
+    study = plan()
+    reg = Registry(settings)
+    try:
+        trial = Trial(reg, settings.data_dir / "tests", study, "001-A", 1, study.arms[0])
+        db = trial.c.store
+        if code is not None:
+            if agent_key:
+                tool = db.record("tool", {"name": "shell", "arguments": "{}"})
+                db.record("input", {"key": "X", "origin": "agent"})
+                db.record("result", {"name": "shell", "tool": tool, "output": {"exit": True}})
+            db.record("exit", {"code": code})
+            trial.c.transition("stopped", reason)
+        result = await trial.finish(reason)
+        event = db.latest("trial_end")
+        assert event and event["body"]["outcome"] == result["summary"]["outcome"] == expected
+        assert (
+            event["body"]["failed"]
+            == (result["state"] == "failed")
+            == (expected not in {"victory", "budget_exhausted"})
+        )
+        assert not result["summary"]["stats"].get("backend_failures")
+    finally:
+        await reg.close()
+
+
+async def test_worker_failure_is_distinct_from_agent_exit(settings: Settings):
+    study = plan()
+    reg = Registry(settings)
+    try:
+        trial = Trial(reg, settings.data_dir / "tests", study, "001-A", 1, study.arms[0])
+        result = await trial.finish("Worker unavailable", failed=True)
+        assert result["state"] == "failed"
+        summary = result["summary"]
+        assert summary["outcome"] == "infrastructure_failure"
+        assert summary["stats"]["backend_failures"] == summary["stats"]["infrastructure_failures"] == 1
+    finally:
+        await reg.close()
+
+
 async def test_native_context_and_identity_must_match(settings: Settings, simulate):
     study = plan()
     reg = Registry(settings)

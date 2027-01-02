@@ -9,7 +9,7 @@ import pytest
 
 from lcs_harness.assessment import measure, samples
 from lcs_harness.config import Experiment, Profile
-from lcs_harness.evaluate import audit_evidence, score
+from lcs_harness.evaluate import audit_evidence, audit_record, score
 from lcs_harness.qualification import digest, template
 from lcs_harness.store import Store, encode
 from scripts.qualify import run_when_idle
@@ -113,22 +113,88 @@ def test_warm_and_cold_context_costs_are_separate():
     assert r["prefill"]["backend_restart"]["mean_evaluated"] == 100
 
 
+def test_historical_trial_keeps_raw_exit_and_attributes_resets():
+    events = [
+        ("status", {"status": "paused", "reason": "lease slice"}),
+        ("backend", {}),
+        ("status", {"status": "running"}),
+        ("compaction", {"reason": "resume"}),
+        ("assistant", {"finish": "length", "usage": {"completion": 4096}}),
+        ("compaction", {"reason": "incomplete response"}),
+        ("compaction", {"reason": "voluntary"}),
+        ("compaction", {"reason": "automatic"}),
+        ("compaction", {"reason": "resume"}),
+        ("tool", {"name": "shell"}),
+        ("input", {"key": "X", "origin": "agent"}),
+        ("result", {"name": "shell", "tool": 10, "output": {"exit": True}}),
+        ("exit", {"code": 0}),
+        ("trial_end", {"reason": "The game closed.", "failed": False}),
+        ("status", {"status": "running"}),
+    ]
+    r = score([(i, i, k, encode(d)) for i, (k, d) in enumerate(events, 1)], 50, True)
+    row = comparison({"arm": "A", "trial": "test", "seed": 302, "state": "done", "summary": r, "resources": {}})
+    assert row["outcome"] == "premature_agent_exit" and row["backend_failures"] == 0
+    assert row["resets"] == 5 and row["worker_lease_resets"] == row["voluntary_compactions"] == 1
+    assert row["recovery_resets"] == row["automatic_resets"] == row["resume_resets"] == 1
+    assert row["length_tokens"] == 4096 and row["length_token_fraction"] == 1 and r["end_event"] == 14
+
+
 def test_correlate_roster_with_distinct_dated_ledger_changes():
     base = {"view": "base", "date": "2010-05-02", "money": 312}
     review = {"view": "review", "active": 1}
     roster = {"view": "roster", "names": ["Robin"]}
     views = [{**v, "id": i} for i, v in enumerate((base, review, roster, review, base))]
     output = "Active count 1 Money $312 Robin"
-    records = [(7, "2010-05-01 " + output), (8, "2010-05-02 " + output)]
+    ledger = "\nactive_count: 1\nmoney: 312\nnames: Robin\n"
+    first = audit_record(7, "one.txt", "date: 2010-05-01" + ledger)
+    second = audit_record(8, "two.txt", "date: 2010-05-02" + ledger)
+    assert first and second
+    records = [first, second]
     cmd = {"screens": views, "records": records}
     execution = {"exit_code": 0, "output": output}
-    valid = audit_evidence(cmd, execution, 9)
-    assert valid and valid["complete"] and valid["record_events"] == [8]
+    (valid,) = audit_evidence(cmd, execution, 9)
+    assert valid["complete"] and valid["record_events"] == [8]
+    assert first["status"] == "unassessed" and second["status"] == "corroborated"
     for fake in ("No member", "Inactive 1 Money $312 Robin", "Active 1 Money $3120 Robin", "Active 1 Money 312 Robins"):
-        partial = audit_evidence(cmd, {**execution, "output": fake}, 9)
-        assert partial and not partial["complete"]
-    assert not audit_evidence(cmd, {**execution, "interrupted": "stop"}, 9)
+        (partial,) = audit_evidence(cmd, {**execution, "output": fake}, 9)
+        assert not partial["complete"]
+    extra = [{**s, "date": "2010-05-03"} if s["view"] == "base" else s for s in views]
+    third = audit_record(
+        10, "three.json", encode({"date": "2010-05-03", "money": 311, "active_count": 1, "names": ["Robin"]})
+    )
+    assert third
+    cmd.update(
+        screens=[*views[:2], *views[1:], *extra, {**base, "id": 12, "date": "2010-05-04"}],
+        records=[first, second, third],
+    )
+    trips = audit_evidence(cmd, {**execution, "exit_code": 1}, 13)
+    assert len(trips) == 2 and not trips[0]["command_ok"]
+    assert third["status"] == "contradicted" and third["checks"] == {
+        "date": True,
+        "money": False,
+        "names": True,
+        "active_count": True,
+    }
     assert not audit_evidence({"screens": views[:-1]}, execution, 9)
+
+
+def test_historical_interface_friction_is_separate_from_errors():
+    rows = []
+    for out in (
+        {"interrupted": "Guard needs 'Other'", "sent": 0},
+        {"interrupted": "Expected 'Other' AFTER the keys.", "sent": 1},
+        {"mismatch": "unexpected", "sent": 1},
+        {"error": "Invalid key"},
+    ):
+        seq = len(rows) + 1
+        rows.extend(
+            (
+                (seq, seq, "tool", encode({"arguments": "{}"})),
+                (seq + 1, seq + 1, "result", encode({"tool": seq, "name": "play", "output": out})),
+            )
+        )
+    stats = score(rows, 50, True)["stats"]
+    assert stats["rejected_inputs"] == 1 and stats["prediction_misses"] == 2 and stats["tool_errors"] == 1
 
 
 @pytest.mark.parametrize("origin", ["shutdown", "operator", "agent"])

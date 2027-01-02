@@ -50,8 +50,8 @@ def reconcile(store: Store) -> None:
     if not tool or (last and last["id"] > tool["id"]):
         return
     data = tool["body"]
-    keys = store.events(kind="input", after=tool["id"], forward=True, limit=128)
-    frames = store.events(kind="screen", after=tool["id"], forward=True, limit=512)
+    keys = store.events(kind="input", after=tool["id"], forward=True, limit=-1)
+    frames = store.events(kind="screen", after=tool["id"], forward=True, limit=-1)
     store.record(
         "result",
         {

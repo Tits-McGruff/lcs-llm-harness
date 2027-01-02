@@ -95,7 +95,11 @@ const describe = (e: EventRow) => {
     case "tool":
       return b.name + " " + b.arguments;
     case "result":
+      if (b.output?.mismatch)
+        return b.name + " · " + b.output.sent + " sent · " + b.output.mismatch;
       return b.name + " · " + pretty(b.output);
+    case "admission":
+      return b.reason;
     case "status":
       return b.status + " " + b.reason;
     case "execution":
@@ -276,7 +280,10 @@ function ActivityRow({
         <CommandResult event={e} seek={seek} />
       ) : e.kind === "result" &&
         (b.output.inspected?.length || b.output.captures?.length) ? (
-        <Reports output={b.output} />
+        <>
+          {b.output.mismatch && <p>{describe(e)}</p>}
+          <Reports output={b.output} />
+        </>
       ) : e.kind === "compaction" ? (
         <p>
           {describe(e)}
@@ -303,6 +310,7 @@ function ActivityFeed({ data, session, replay, seek, message }: Props) {
       if (e.kind === "result")
         return (
           e.body.output.error ||
+          e.body.output.mismatch ||
           e.body.output.skipped ||
           e.body.output.inspected?.length ||
           e.body.output.captures?.length ||
@@ -458,6 +466,8 @@ function CommandResult({
         {b.peak_bytes
           ? " · " + (b.peak_bytes / 1048576).toFixed(1) + " MiB peak"
           : ""}
+        {b.memory_mib ? " · " + b.memory_mib + " MiB limit" : ""}
+        {b.game_calls != null ? " · " + b.game_calls + " game calls" : ""}
       </div>
       {b.line && <pre class="commandLine">{"$ " + b.line}</pre>}
       <pre>{b.output || "(no output)"}</pre>

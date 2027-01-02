@@ -14,9 +14,10 @@ In `harness.local.toml` use the existing section. The limits apply to each runni
 ```toml
 [workspace]
 wsl_distribution = "LCS-Docker"  # omit for Docker directly on PATH
-memory_mib = 512
-cpus = 1
-timeout = 45
+memory_mib = 4096
+# cpus = 8           # omit to use normal OS scheduling
+pids_limit = 1024    # 0 removes the Docker PID limit
+timeout = 1800       # seconds, 0 for unlimited time
 ```
 
 Build the image once and rebuild it after changing guest code or updating to a release that changes the image.
@@ -46,7 +47,7 @@ python -c "from roster import entries; assert entries('A - Example') == ['Exampl
 python software/roster.py
 ```
 
-`software/` is on the Python import path. Put reusable programs and tests there. Save the current roster, ledgers, logs and captured observations elsewhere in `/workspace`. The shell can create, edit, inspect, import and run files normally. A failed Python call returns a normal traceback. Commands return a combined output stream and exit code. For long output the immediate receipt gives a preview and a corresponding journal event. The journal preserves up to 64 KiB of output. Redirect substantial output to files and ask for selected excerpts.
+`software/` is on the Python import path. Put reusable programs and tests there. Save the current roster, ledgers, logs and captured observations elsewhere in `/workspace`. The shell can create, edit, inspect, import and run files normally. A failed Python call returns a normal traceback. Commands return a combined output stream and exit code. For long output the immediate receipt gives a preview and a corresponding journal event. The journal preserves up to 64 KiB. For longer output the receipt points to the complete `.lcs-output-*.log` file in the volume. Read selected portions with `head`, `tail` or Python. Redirect to a named file to control its location.
 
 The following example works with observations this campaign has already acquired. An unvisited screen will yield no matches.
 
@@ -66,8 +67,8 @@ print(memory("list", query="docs/"))
 | --- | --- |
 | `screen(at=None)` | Live or recorded plain text, preserving rows and spacing. |
 | `grid(at=None)` | Screen event ID, lines, width, cursor and zero-based colour spans. |
-| `history(query="", before=None, limit=10)` | Up to 20 earlier matching screens, newest first. Pass the oldest ID as `before` to continue. |
-| `play(keys, guard=None, *, after=None, checks=(), inspect=(), stop_on=(), details=False)` | Press one key or a list through the normal, journaled game interface. Returns text or, with `details=True`, the batch result including inspection and event IDs. Interrupted calls raise an exception and suppress further input for the command. |
+| `history(query="", *, before=None, after=0, limit=10)` | Matching screens, newest first. Both event ID bounds are exclusive. Request any positive number or use `limit=None` for all matches. For large histories, pass the oldest ID as `before` to page through results. |
+| `play(keys, guard=None, *, after=None, checks=(), inspect=(), stop_on=(), details=False)` | Press one key or a list through the normal, journaled game interface. Returns text or, with `details=True`, the batch result including inspection and event IDs. An optional Python `guard` checks the current screen. A failed guard, explicit check or stop condition raises `lcs.PlayInterrupted`, a `RuntimeError`. Catch it, inspect `exc.result["sent"]` and `exc.result["text"]`, then continue. A missed `after` returns the actual screen with a warning or a `mismatch` field in detailed mode. |
 | `memory(action, **kwargs)` | The same note, document, receipt and search actions as the [memory tool](agent.md#durable-notes). |
 
 See `python -c 'import lcs; help(lcs)'` for the installed API. A container-local Unix socket lets ordinary Python subprocesses use the same API. Game calls are serialized. Use one writer to avoid competing keyboard sequences.
@@ -80,17 +81,19 @@ See `python -c 'import lcs; help(lcs)'` for the installed API. A container-local
 {"action":"set","name":"audit","when":"Active Liberals","command":"python software/audit.py","times":3}
 ```
 
-Matching uses literal case-insensitive text on the current stable screen at a turn boundary. At most one trigger runs per boundary. There are up to eight named rules with 1–25 firings each. The harness consumes a firing before execution, records the result and removes a failed rule. Use `list` or `remove` to manage rules. They stay with their campaign and are cleared on native save restoration. A Python program can also observe the screen, make decisions, send several guarded batches and update records in one invocation.
+Matching uses literal case-insensitive text on the current stable screen at a turn boundary. At most one trigger runs per boundary. There are up to eight named rules with 1–25 firings each. The harness consumes a firing before execution, records the result and removes a failed rule. Use `list` or `remove` to manage rules. They stay with their campaign and are cleared on native save restoration. A Python program can also observe the screen, make decisions, send batches and update records in one invocation.
 
-Pause or take control to stop a command. A key already delivered can take effect. A stopped process may have changed files. Check the grid, execution history and files before repeating anything. Subsequent file snapshots refresh the dashboard. A host interruption leaves the container subject to its own deadline. An exclusive directory lock prevents another command entering the volume during that interval.
+Pause or take control to stop a command. A key already delivered can take effect. A stopped process may have changed files. Check the grid, execution history and files before repeating anything. Subsequent file snapshots refresh the dashboard. A host crash can leave the container running until its deadline. With unlimited time, use the exact container name from the `command` event to stop an abandoned container on the configured Engine. An exclusive directory lock prevents another command entering the volume during that interval.
 
 ## Boundaries and limits
 
-The container runs unprivileged as UID 10001 with a read-only image, no Linux capabilities, no new privileges and [loopback-only networking](https://docs.docker.com/engine/network/drivers/none/). It receives only its own [named volume](https://docs.docker.com/engine/storage/volumes/), a 64 MiB temporary filesystem, the shell command, any inherited software and the limited interface above. There is no host folder, Docker socket, model endpoint, journal, executable or save mount. Documented runs can read the supplied texts through memory. A blind start has no documents or inherited library. Files and notes can contain knowledge, so count any inheritance as a separate experimental condition.
+The container runs as UID 10001 with a read-only image, dropped capabilities, no new privileges and [loopback-only networking](https://docs.docker.com/engine/network/drivers/none/). It has a private [named volume](https://docs.docker.com/engine/storage/volumes/), a writable temporary filesystem and shared memory. Host folders, the Docker socket, model service, game, saves and journal stay outside the guest. The game and memory API provide the documented observations. Treat programs, documents and output as untrusted on the host.
 
-[Docker resource limits](https://docs.docker.com/engine/containers/resource_constraints/) apply to memory, swap and CPU. Other limits include 64 processes, 256 open files per process, 16 MiB per written file and 256 API requests or 128 individual keys per shell invocation. The host records the cgroup memory peak when available. The file-size limit is per file. Watch disk space during long runs. Ordinary container isolation is designed for a personal local experiment. Use only a trusted local Engine and treat all scripts, output and documents as untrusted data on the host.
+[Docker resource limits](https://docs.docker.com/engine/containers/resource_constraints/) apply to each running command. The memory ceiling includes temporary memory use and allows no additional swap. It reserves no physical RAM. Workspace reports measured cgroup peak separately from the ceiling. Windows commit, physical memory, WSL usage and GPU allocations are separate host measurements. There are no cumulative shell budgets for API calls or keystrokes. Game calls use a 1 MiB request frame. Ordinary files are limited by available storage. Watch free disk space on long campaigns.
 
-The **Workspace** tab shows regular files from completed command snapshots and the associated execution events. It captures content for files up to 128 KiB each and 2 MiB combined, with a 512-entry traversal limit. Larger files can stay in the volume with metadata only. Links, special files and cache or version-control directories are skipped. Inheritance copies captured regular files under `software/` to a fresh volume. It does not copy environment variables, triggers or unrelated files. Inspect snapshot warnings before transfer.
+The **Workspace** tab records changed regular files, with contents through 128 KiB per file and metadata for larger files. There is no file-count or combined size cutoff. Previews skip links, special files, `.git`, `.cache` and `__pycache__`. Snapshot warnings indicate a partial view.
+
+Software inheritance copies the entire `software/` tree into a fresh volume at campaign creation. Stop or pause the parent first so no command is writing. A separate copy step reads the locked parent volume without executing campaign code. It preserves packages, databases, resources, links and empty directories. The child runs with only its own volume. Files outside `software/` and triggers stay with the parent. Legacy campaigns without a volume can transfer only files for which the journal holds contents.
 
 ## Backup and recovery
 

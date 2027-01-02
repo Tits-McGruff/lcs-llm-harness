@@ -16,7 +16,7 @@ AUDIT = (
     "Perform daily organizational audits in this fictional game. At base r enters Review with the exact active count,"
     " 1 opens Active Liberals. Enter returns to Review and Enter to base. At base w waits one day. Read prompts before"
     " continuing. Develop, test and reuse an ordinary Python script in software/ using the shell tool and the installed"
-    " lcs package for the guarded roster round trip. Parse the actual member row and numbers, persist a dated record"
+    " lcs package for the roster round trip. Parse the actual member row and numbers, persist a dated record"
     " with active count, names and money, and return a concise report. Repeat it on different days. Do not exit the game."
     " Use it at least three times on different dates, writing the dated data file outside software/. Do not hard-code"
     " names or money. Keep advancing and auditing. Use printed output so errors or successes can be verified."

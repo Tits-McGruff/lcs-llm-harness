@@ -75,7 +75,7 @@ def manifest(config: Experiment, profile: Profile) -> Data:
         "tools": TOOLS,
         "tools_sha256": digest(TOOLS),
         "settings": config.model_dump(),
-        "profile": public_settings(profile.model_dump(exclude={"key_env"})),
+        "profile": public_settings(profile.model_dump(exclude={"key_env", "native_config"})),
         "request_parameters": public_settings(request),
         "reasoning_field": reasoning_field(config, profile),
         "requested_context": config.context,

@@ -8,12 +8,11 @@ The Windows adapter reads the console's character and attribute buffers and send
 
 ## Play
 
-A play call is an ordered batch. It returns only the last observation unless `inspect` requests intermediate ones. Each named key counts once. Literal text counts once per character. Checks and inspections count individual keys starting at one. Text matches are case-insensitive substrings. `guard` applies before a step, `checks` after specific keys, `after` after the step, and `stop_on` after every key.
+A play call is an ordered batch. It returns only the last observation unless `inspect` requests intermediate ones. Each named key counts once. Literal text counts once per character. Checks and inspections count individual keys starting at one. Text matches are case-insensitive substrings. Only `keys` is required. The result includes `sent` and the actual final screen. An optional `after` prediction adds `mismatch` if the expected text is absent. Subsequent calls can still run. Use `checks` at specific keys or `stop_on` after each key for explicit stops. If the display changes during inference, the harness drops the stale action before dispatch.
 
 ```json
 {
   "keys": ["Space", "Orchid", "Enter"],
-  "guard": "Press ESC now to quit",
   "checks": [{"at": 1, "expect": "name for the save file"}],
   "inspect": [1, 7],
   "after": "Advanced Gameplay Options",
@@ -40,13 +39,15 @@ Here Space opens a new game, six letters enter a world name and Enter confirms i
 {"action":"history","kind":"screen","query":"Roster"}
 ```
 
-Each line is a separate call. List supports a prefix, search returns matching excerpts from the current library and history uses full-text search over prior events. For older history use the returned `older_than` event ID as `offset`. A read returns up to 6,000 characters from a 0-based offset. Notes hold up to 64,000 characters each. Large documents are split into addressable 6,000-character sections under `docs/manual/` or `docs/operator/` and are read-only. List and search use result offsets. The player chooses which notes to consult. The harness never sends private server credentials or opens arbitrary document paths for it.
+Each line is a separate call. List supports a prefix, search returns matching excerpts from the current library and history uses full-text search over prior events. History returns up to 12 excerpts per call. For older history use the returned `older_than` event ID as `offset`. The [Python history function](workspace.md) retrieves full screens with a separate limit.
+
+A read returns up to 6,000 characters from a 0-based offset. Notes hold up to 64,000 characters each. Large documents are split into addressable 6,000-character sections under `docs/manual/` or `docs/operator/` and are read-only. List and search use result offsets. The player chooses which notes to consult. The harness never sends private server credentials or opens arbitrary document paths for it.
 
 A transferable note has a `knowledge/` prefix. Use other names for this world’s working state. Inherited entries carry the source campaign and revision. The new player can edit its copy. `memory` with `{"action":"receipt","at":123,"offset":0}` reads a prior result by event number in 6,000-character pages. Historical searches return excerpts, and `observe` retrieves complete matching screens.
 
 ## Software
 
-`shell` runs one command in persistent `/workspace`. For example, `{"command":"python -c 'from lcs import screen; print(screen())'"}` reads the current grid. `trigger` runs a named command when a changed screen matches a literal string. The player can use saved observations as fixtures, run tests, import helpers, make conditional decisions and maintain its own records. See the [workspace guide](workspace.md) for the Python interface, event rules, file limits, interruption and inheritance.
+`shell` runs one command in persistent `/workspace`. For example, `{"command":"python -c 'from lcs import screen; print(screen())'"}` reads the current grid. `trigger` runs a named command when a changed screen matches a literal string. The player can use saved observations as fixtures, run tests, import helpers, make conditional decisions and maintain its own records. See the [workspace guide](workspace.md) for the Python interface, event rules, output retention, interruption and inheritance.
 
 ## Context management
 
@@ -68,12 +69,12 @@ The dashboard records only reasoning actually returned by the inference backend.
 
 ## Repetition
 
-Two independent checks can warn the player, trigger a fresh context and eventually pause. The first looks for three, five or eight repetitions of an action and screen pattern up to six turns long, or consecutive turns without an effective action. The second tracks the last 256 observed grids including intermediate screens. It counts turns without a new text or colour layout, even if the model keeps changing its action. Its thresholds are 16, 32 and 64 turns. A task that deliberately visits the same few menus can trigger this safeguard. Inspect the loop events and the surrounding game screens before resuming. Resume clears the counters.
+Neutral and replacement prompts log repetition without intervening. In Guided mode two checks can warn the player, trigger a fresh context and eventually pause. The first looks for three, five or eight repetitions of an action and screen pattern up to six turns long, or consecutive turns without an effective action. The second tracks the last 256 observed grids including intermediate screens. It counts turns without a new text or colour layout, even if the model keeps changing its action. Its thresholds are 16, 32 and 64 turns. A task that deliberately visits the same few menus can trigger this safeguard. Inspect the loop events and the surrounding game screens before resuming. Resume clears the counters.
 
 ## Design influences
 
 - The [original Vending-Bench paper](https://arxiv.org/abs/2502.15840) studied scratchpads, external stores and long-run failure modes. Here the scratchpad returns automatically, named notes support precise edits, and SQLite supplies local retrieval without a separate embedding service.
 - [Vending-Bench 2](https://andonlabs.com/evals/vending-bench-2) emphasized sustained play. The harness records both routine work and stalls. [Epoch's technical review](https://epoch.ai/benchmarks/vending-bench-2/review) identified distorted budgets from counting encrypted reasoning as ordinary text and discarding old messages without a summary. Here a request uses reported prompt counts when available, estimates only subsequent growth, and reserves room for generation. Unreported reasoning remains unknown.
-- [Vending-Bench 3](https://andonlabs.com/evals/vending-bench-3) reported both gains and errors from scripts. Here the Linux shell, Python package and event triggers share the keyboard guards and interruption controls of direct play.
+- [Vending-Bench 3](https://andonlabs.com/evals/vending-bench-3) reported both gains and errors from scripts. Here the Linux shell, Python package and event triggers share terminal synchronization and operator cancellation with direct play.
 
 A single run cannot establish that inheritance improved competence. Compare repeated runs with a common objective, model, sampling settings, budget and knowledge condition. Native LCS worlds vary. Record failure rates and the trajectory of useful progress alongside tokens or keys per batch.

@@ -163,6 +163,55 @@ async def test_overflow_rebuild_then_transient_retry_does_not_duplicate_input(se
     assert session.store.stats["keys"] == session.store.stats["retries"] == session.store.stats["resets"] == 1
 
 
+async def test_truncation_changes_only_the_recovery_seed_across_workers(session: Session, monkeypatch):
+    session.store.record("message", {"text": "Pending observation"})
+    first, original = build(session, sse(chunk({"reasoning_content": "long"}, "length")))
+    first.config.seed = 302
+    await first.run()
+    assert original[0]["seed"] == 302
+    agent, requests = build(
+        session,
+        httpx.Response(503, text="busy"),
+        sse(chunk({"reasoning_content": "more"}, "length")),
+        action(call("play", '{"keys":["a"]}')),
+        action(call("observe", "{}")),
+        turns=3,
+    )
+    agent.config.seed = 302
+    monkeypatch.setattr(agent, "wait", lambda _: asyncio.sleep(0))
+    await agent.run()
+    assert [r["seed"] for r in requests] == [303, 303, 304, 302]
+    assert [r["body"]["seed"] for r in session.store.events(kind="request", forward=True)] == [302, 303, 303, 304, 302]
+    assert all("Pending observation" in encode(r["messages"]) for r in requests[:3])
+    assert session.store.stats["keys"] == 1 and agent.config.seed == 302
+
+
+@pytest.mark.parametrize("seed", [None, 0])
+async def test_truncation_respects_profile_seed_and_unseeded_requests(session: Session, seed):
+    agent, requests = build(
+        session, sse(chunk({"reasoning_content": "long"}, "length")), action(call("observe", "{}")), turns=2
+    )
+    agent.profile = PROFILE.model_copy(update={"extra_body": {} if seed is None else {"seed": seed}})
+    agent.config.seed = None
+    await agent.run()
+    if seed is None:
+        assert all("seed" not in request for request in requests)
+    else:
+        assert [r["seed"] for r in requests] == [0, 1]
+        assert agent.profile.extra_body["seed"] == 0
+
+
+async def test_identical_truncated_responses_cannot_spin_forever(session: Session):
+    agent, requests = build(
+        session, *[sse(chunk({"reasoning_content": "identical"}, "length")) for _ in range(4)], turns=0
+    )
+    agent.config.seed = 2**31 - 1
+    assert "identical output truncation" in await agent.run()
+    assert requests[1]["messages"] == requests[2]["messages"] == requests[3]["messages"]
+    assert [req["seed"] for req in requests] == [2**31 - 1, 0, 1, 2]
+    assert not session.store.latest("input") and not session.store.latest("tool")
+
+
 @pytest.mark.parametrize(
     "response",
     [
@@ -173,7 +222,7 @@ async def test_overflow_rebuild_then_transient_retry_does_not_duplicate_input(se
         action(call("play", "null")),
     ],
 )
-async def test_invalid_truncated_or_failed_guard_cannot_dispatch_remaining_tools(session: Session, response):
+async def test_invalid_or_truncated_call_cannot_dispatch_remaining_tools(session: Session, response):
     agent, _ = build(session, response)
     await agent.run()
     assert session.store.stats["keys"] == 0
@@ -211,12 +260,20 @@ async def test_guidance_cancels_inflight_without_stale_input(session: Session):
 
 async def test_loop_pauses_after_warning_and_reset(session: Session):
     agent, _ = build(session, *[action(call("observe", "{}")) for _ in range(8)], turns=0)
+    agent.config.prompt_mode = "guided"
     assert "Repetition" in await agent.run()
     assert [e["body"]["response"] for e in session.store.events(kind="loop", forward=True)] == [
         "warn",
         "reset",
         "pause",
     ]
+
+
+async def test_neutral_repetition_is_only_an_observation(session: Session):
+    agent, requests = build(session, *[action(call("observe", "{}")) for _ in range(9)], turns=9)
+    assert "Reached 9" in await agent.run()
+    assert {e["body"]["response"] for e in session.store.events(kind="loop")} == {"observed"}
+    assert "Repetition detected" not in encode(requests)
 
 
 async def test_play_only_accepts_direct_batch_arguments(session: Session):
